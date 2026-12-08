@@ -6,9 +6,9 @@ path.
 
 | Collector | Answers | Method | Verified |
 |---|---|---|---|
-| `discovery.py` | What content is trending right now in category X? | Direct HTTPS to `/api/explore/item_list/`, 30 items per request, fixed `device_id` | 2026-12-08 |
-| `profiles.py` | Who is this creator, and what is their engagement? | HTTP creator API `/api/creator/item_list/`; `secUid` bootstrapped by yt-dlp `--flat-playlist` | 2026-12-08 |
-| `verify.py` | Does the stored discovery data match live TikTok? | Re-pulls sampled items through yt-dlp and compares counts | 2026-12-08 |
+| `tiktok_marketing/discovery.py` | What content is trending right now in category X? | Direct HTTPS to `/api/explore/item_list/`, 30 items per request, fixed `device_id` | 2026-12-08 |
+| `tiktok_marketing/profiles.py` | Who is this creator, and what is their engagement? | HTTP creator API `/api/creator/item_list/`; `secUid` bootstrapped by yt-dlp `--flat-playlist` | 2026-12-08 |
+| `tiktok_marketing/verify.py` | Does the stored discovery data match live TikTok? | Re-pulls sampled items through yt-dlp and compares counts | 2026-12-08 |
 
 **Cross-platform note:** only TikTok is implemented. Instagram and YouTube
 collectors would need separate tooling and their own API access/credentials;
@@ -35,7 +35,7 @@ Tested live on 2026-12-08 from an Indonesian residential IP:
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install -e ".[dev]"
 ```
 
 ## Commands
@@ -44,24 +44,24 @@ python3 -m venv .venv
 # Discovery sweep: pure HTTP, no browser. 'all' runs the 20 specific
 # categories (the mixed All feed is excluded); results are deduplicated by
 # video_id. --pages 4 means up to 4 x 30 items per category.
-.venv/bin/python discovery.py --categories all --pages 4 --out data/trending.json
+.venv/bin/python -m tiktok_marketing.discovery --categories all --pages 4 --out data/trending.json
 
 # Single category, faster
-.venv/bin/python discovery.py --categories beauty_care,food --pages 4 --out data/trending.json
+.venv/bin/python -m tiktok_marketing.discovery --categories beauty_care,food --pages 4 --out data/trending.json
 
 # Creator engagement report: one CSV row per post plus a per-creator summary.
 # Writes data/creators_posts.csv (one row per post, all post types) alongside
 # the summary CSV and raw JSON. Follower counts come from the API's
 # authorStats.followerCount.
-.venv/bin/python profiles.py --users data/creators.txt --limit 30 --out data/creators.csv
+.venv/bin/python -m tiktok_marketing.profiles --users data/creators.txt --limit 30 --out data/creators.csv
 
 # History snapshot: diff the current sweep against yesterday's stored counts,
 # rotate the snapshot, and write data/history/latest_diff.json.
-.venv/bin/python history.py --snapshot data/trending.json
+.venv/bin/python -m tiktok_marketing.history --snapshot data/trending.json
 
 # Verification: sample N items (plus the top N by views) from the discovery
 # JSON, re-check them live through yt-dlp, and write data/verification.json.
-.venv/bin/python verify.py --input data/trending.json --sample 10 --top 5
+.venv/bin/python -m tiktok_marketing.verify --input data/trending.json --sample 10 --top 5
 ```
 
 `latest_diff.json` buckets every tracked video_id:
@@ -74,11 +74,11 @@ python3 -m venv .venv
 
 ```bash
 # XLSX marketing report from the sweep + creator data + the latest diff.
-.venv/bin/python report.py \
+.venv/bin/python -m tiktok_marketing.report \
   --input data/trending.json \
   --creators data/creators.csv \
   --diff data/history/latest_diff.json \
-  --out data/marketing_report.xlsx
+  --out data/reports/marketing_report.xlsx
 ```
 
 The report writes 9 sheets, in order: **Read me**, **Overview**, **Content**,
@@ -87,21 +87,21 @@ dropped), **Verification**, and **Recommendations**.
 
 ## Daily automation
 
-`run_daily.sh` runs the full pipeline: `mkdir -p data/history data/logs`, the
+`scripts/run_daily.sh` runs the full pipeline: `mkdir -p data/history data/logs`, the
 discovery sweep, verification, the history snapshot, and the report, then
 echoes every output path. Logs land in `data/logs/` when you redirect
 stdout/stderr.
 
 ```bash
-./run_daily.sh
+./scripts/run_daily.sh
 
 # Crontab: every day at 07:00
-0 7 * * * cd /path/to/tiktok-marketing && ./run_daily.sh >> data/logs/cron.log 2>&1
+0 7 * * * cd /path/to/tiktok-marketing && ./scripts/run_daily.sh >> data/logs/cron.log 2>&1
 ```
 
 ## Validation layers
 
-`verify.py` is the automated data-authenticity layer: it samples discovery
+`tiktok_marketing/verify.py` is the automated data-authenticity layer: it samples discovery
 items, re-reads the live TikTok data through yt-dlp, and records per-metric
 deltas in `data/verification.json` with a pass/fail verdict per item
 (threshold: 5% relative delta, tolerance 10 absolute).
@@ -113,8 +113,8 @@ Research API is not available to commercial users, so it is not an option here.
 ## Conventions
 
 Raw JSON is the source of truth; CSV is derived from it. A failed transform never
-loses the scrape. `discovery.py` writes `data/trending.json` plus a derived
-`data/trending.csv` with one row per item; `profiles.py` writes its summary CSV
+loses the scrape. `tiktok_marketing/discovery.py` writes `data/trending.json` plus a derived
+`data/trending.csv` with one row per item; `tiktok_marketing/profiles.py` writes its summary CSV
 plus `data/creators_posts.csv` with one row per post.
 
 Discovery CSV fields: `video_id`, `platform`, `video_url`, `category`,
@@ -131,7 +131,7 @@ labels, never which feed you get.
 Engagement rate is interactions over sampled views, never per-follower.
 
 ```python
-# profiles.py - metrics a media buyer actually quotes
+# tiktok_marketing/profiles.py - metrics a media buyer actually quotes
 engagement = round((likes + comments + shares + saves) / sampled_views * 100, 2)
 views_per_follower = round(statistics.fmean(views) / followers, 2)
 
@@ -145,7 +145,7 @@ posts_per_week = (N - 1) / span_days * 7
 
 ## Boundaries
 
-- **NEVER** commit anything under `data/` - the whole directory is git-ignored; it holds scraped personal data. This includes the deliverables `data/marketing_report.xlsx`, `data/trending.csv`, `data/creators_posts.csv`, and the history snapshots.
+- **NEVER** commit anything under `data/` - the whole directory is git-ignored; it holds scraped personal data. This includes the deliverables `data/reports/marketing_report.xlsx`, `data/trending.csv`, `data/creators_posts.csv`, and the history snapshots.
 - **ALWAYS** keep `--delay` at or above 2.5 seconds.
 - **ALWAYS** treat a CAPTCHA as terminal for that URL, not a retry signal.
 
@@ -155,7 +155,7 @@ posts_per_week = (N - 1) / span_days * 7
 |---|---|
 | `yt-dlp` | secUid bootstrap and live verification sampling; zero dependencies of its own |
 | `curl_cffi` | Direct explore/creator API requests and TLS impersonation for yt-dlp |
-| `openpyxl` | XLSX export in `report.py` |
+| `openpyxl` | XLSX export in `tiktok_marketing/report.py` |
 
 ## Config
 
@@ -170,7 +170,7 @@ No secrets required.
 
 Each collector records a per-target status instead of aborting the run:
 `ok`, `partial` (post metrics present, follower count missing),
-`no_public_videos`, `unreachable`. A failed category in `discovery.py`
+`no_public_videos`, `unreachable`. A failed category in `tiktok_marketing/discovery.py`
 prints and continues to the next one.
 
 ## Troubleshooting

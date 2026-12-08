@@ -1,0 +1,31 @@
+PY ?= .venv/bin/python
+
+.PHONY: install daily discover profiles verify report test lint
+
+install:
+	$(PY) -m pip install -e ".[dev]"
+
+daily:
+	./scripts/run_daily.sh
+
+discover:
+	$(PY) -m tiktok_marketing.discovery --categories all --pages 4 --out data/trending.json
+
+profiles:
+	$(PY) -m tiktok_marketing.profiles --users data/creators.txt --limit 30 --out data/creators.csv
+
+verify:
+	$(PY) -m tiktok_marketing.verify --input data/trending.json --sample 10 --top 5
+
+report:
+	$(PY) -m tiktok_marketing.report \
+		--input data/trending.json \
+		--creators data/creators.csv \
+		--diff data/history/latest_diff.json \
+		--out data/reports/marketing_report.xlsx
+
+test:
+	$(PY) -m pytest
+
+lint:
+	$(PY) -m ruff check tiktok_marketing tests

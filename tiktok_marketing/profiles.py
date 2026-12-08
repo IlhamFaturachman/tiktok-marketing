@@ -32,15 +32,12 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from common import iso_from_timestamp
 from curl_cffi.requests import Session
 
-DEFAULT_DELAY = 2.5
+from .config import DEFAULT_DELAY, USER_AGENT
+from .timeutils import iso_from_timestamp
+
 ITEM_LIST_URL = "https://www.tiktok.com/api/creator/item_list/"
-USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
 # Fixed for the lifetime of the process so every request looks like one device.
 DEVICE_ID = str(random.getrandbits(63))
 VERIFY_FP = "verify_" + os.urandom(4).hex()[:7]

@@ -659,7 +659,7 @@ def main() -> None:
     parser.add_argument("--diff", default="data/history/latest_diff.json", help="Latest diff JSON path (optional)")
     parser.add_argument("--posts", default="data/creators_posts.csv", help="Creator posts CSV path (optional)")
     parser.add_argument("--verification", default="data/verification.json", help="Verification JSON path (optional)")
-    parser.add_argument("--out", default="data/marketing_report.xlsx", help="Output XLSX path")
+    parser.add_argument("--out", default="data/reports/marketing_report.xlsx", help="Output XLSX path")
     args = parser.parse_args()
 
     sheets = build_report(
