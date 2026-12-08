@@ -1,17 +1,17 @@
-"""Creator engagement collector for TikTok marketing research.
+"""Browserless creator-posts collector for TikTok marketing research.
 
 Produces one row per creator with the metrics a marketing team uses to decide
 whether to work with them: follower count, average and median views, engagement
 rate, posting cadence, and the hashtags they actually use.
 
-Two data sources are combined because neither is complete on its own:
+Everything runs without a browser:
 
-1. yt-dlp against the public profile feed gives per-video metrics (views, likes,
-   comments, shares, duration, publish timestamp). This is reliable and
-   unauthenticated.
-2. A rendered profile page gives the follower and total-like counters. These
-   render in the header before the video grid is gated, so they survive even
-   when the grid itself is CAPTCHA-blocked.
+1. yt-dlp against the public profile feed resolves the creator's secUid (the
+   top-level JSON ``id`` of a flat playlist).
+2. The public ``api/creator/item_list/`` endpoint returns the creator's recent
+   posts with full per-post stats (views, likes, comments, shares, saves,
+   duration, publish timestamp, photo-post images). It works unauthenticated
+   with ``count=15``, a fixed ``device_id`` and ``X-Bogus=1``.
 
 Usage:
     python profiles.py --users data/creators.txt --limit 30 --out data/creators.csv
@@ -23,6 +23,7 @@ import argparse
 import csv
 import json
 import os
+import random
 import statistics
 import subprocess
 import sys
@@ -31,33 +32,100 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from common import hashtags_from_text, iso_from_timestamp, parse_count, profile_metadata
-from playwright.sync_api import sync_playwright
+from common import iso_from_timestamp
+from curl_cffi.requests import Session
 
 DEFAULT_DELAY = 2.5
-LOCALE = os.environ.get("TT_LOCALE", "en-US")
+ITEM_LIST_URL = "https://www.tiktok.com/api/creator/item_list/"
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
+# Fixed for the lifetime of the process so every request looks like one device.
+DEVICE_ID = str(random.getrandbits(63))
+VERIFY_FP = "verify_" + os.urandom(4).hex()[:7]
+MAX_PAGES = 10
+PAGE_SIZE = 15
 
+SUMMARY_COLUMNS = [
+    "username",
+    "nickname",
+    "status",
+    "followers",
+    "total_likes",
+    "post_count_sampled",
+    "post_type_counts",
+    "avg_views",
+    "median_views",
+    "max_views",
+    "min_views",
+    "avg_likes",
+    "avg_comments",
+    "avg_shares",
+    "avg_saves",
+    "total_engagement",
+    "engagement_rate",
+    "views_per_follower",
+    "posts_per_week",
+    "days_since_last_post",
+    "top_hashtags",
+]
+
+POST_COLUMNS = [
+    "platform",
+    "username",
+    "post_id",
+    "post_type",
+    "image_count",
+    "post_url",
+    "author_nickname",
+    "followers",
+    "description",
+    "created_at",
+    "views",
+    "likes",
+    "comments",
+    "shares",
+    "saves",
+    "reposts",
+    "total_engagement",
+    "engagement_rate",
+    "save_rate",
+    "share_rate",
+    "reach_ratio",
+    "duration",
+    "hashtags",
+    "music_title",
+]
 
 @dataclass
-class VideoRow:
-    """One video as returned by the public feed."""
+class PostRow:
+    """One post as returned by the creator item_list endpoint."""
 
-    video_id: str
-    description: str
-    created_at: str
-    view_count: int
-    like_count: int
-    comment_count: int
-    share_count: int
-    duration: int
+    platform: str = "tiktok"
+    username: str = ""
+    post_id: str = ""
+    post_type: str = "video"
+    image_count: int = 0
+    post_url: str = ""
+    author_nickname: str = ""
+    followers: int = 0
+    description: str = ""
+    created_at: str = ""
+    views: int = 0
+    likes: int = 0
+    comments: int = 0
+    shares: int = 0
+    saves: int = 0
+    reposts: int | None = None
+    total_engagement: int = 0
+    engagement_rate: float = 0.0
+    save_rate: float = 0.0
+    share_rate: float = 0.0
+    reach_ratio: float = 0.0
+    duration: int = 0
     hashtags: list[str] = field(default_factory=list)
     music_title: str = ""
-    save_count: int = 0
-
 
 @dataclass
 class CreatorRow:
@@ -68,30 +136,37 @@ class CreatorRow:
     nickname: str = ""
     followers: int = 0
     total_likes: int = 0
-    video_count_sampled: int = 0
+    post_count_sampled: int = 0
+    post_type_counts: str = ""
     avg_views: int = 0
     median_views: int = 0
     max_views: int = 0
     min_views: int = 0
     avg_likes: int = 0
     avg_comments: int = 0
+    avg_shares: int = 0
+    avg_saves: int = 0
+    total_engagement: int = 0
     engagement_rate: float = 0.0
     views_per_follower: float = 0.0
-    posts_per_week: float = 0.0
+    posts_per_week: float = -1.0
     days_since_last_post: int = -1
     top_hashtags: str = ""
-    videos: list[VideoRow] = field(default_factory=list)
+    posts: list[PostRow] = field(default_factory=list)
 
+def fetch_sec_uid(username: str) -> str | None:
+    """Resolve a username to its secUid via a one-entry yt-dlp flat playlist.
 
-def fetch_profile(username: str, limit: int, delay: float) -> dict | None:
-    """Pull the flat playlist for a profile through yt-dlp."""
+    The top-level JSON ``id`` of the playlist document is the secUid.
+    Returns None when yt-dlp fails, times out, or yields nothing usable.
+    """
     cmd = [
         sys.executable,
         "-m",
         "yt_dlp",
         "--flat-playlist",
         "--playlist-end",
-        str(limit),
+        "1",
         "--impersonate",
         "chrome",
         "--no-warnings",
@@ -100,111 +175,222 @@ def fetch_profile(username: str, limit: int, delay: float) -> dict | None:
         f"https://www.tiktok.com/@{username}",
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
-    except subprocess.TimeoutExpired:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except (subprocess.TimeoutExpired, OSError):
         return None
-    finally:
-        time.sleep(delay)
     if not proc.stdout.strip():
         return None
     try:
-        return json.loads(proc.stdout)
+        doc = json.loads(proc.stdout)
     except json.JSONDecodeError:
         return None
+    sec_uid = doc.get("id")
+    return str(sec_uid) if sec_uid else None
 
+def item_list_params(sec_uid: str, cursor_ms: int) -> dict:
+    """Build the query parameter set for one item_list page."""
+    return {
+        "aid": "1988",
+        "app_language": "en",
+        "app_name": "tiktok_web",
+        "browser_language": "en-US",
+        "browser_name": "Mozilla",
+        "browser_online": "true",
+        "browser_platform": "MacIntel",
+        "browser_version": USER_AGENT,
+        "channel": "tiktok_web",
+        "cookie_enabled": "true",
+        "count": str(PAGE_SIZE),
+        "cursor": str(cursor_ms),
+        "device_platform": "web_pc",
+        "focus_state": "true",
+        "from_page": "user",
+        "history_len": "2",
+        "is_fullscreen": "false",
+        "is_page_visible": "true",
+        "language": "en",
+        "os": "mac",
+        "priority_region": "ID",
+        "referer": "",
+        "region": "ID",
+        "screen_height": "1080",
+        "screen_width": "1920",
+        "secUid": sec_uid,
+        "tz_name": "Asia/Jakarta",
+        "type": "1",
+        "verifyFp": VERIFY_FP,
+        "webcast_language": "en",
+        "device_id": DEVICE_ID,
+        "X-Bogus": "1",
+    }
 
-def fetch_header(page, username: str, delay: float) -> dict:
-    """Read the follower and like counters from a rendered profile page.
-
-    Waits for the follower counter element explicitly; returns {} (empty
-    counters) when it never appears, e.g. behind a CAPTCHA gate.
-    """
-    try:
-        page.goto(f"https://www.tiktok.com/@{username}", wait_until="domcontentloaded", timeout=60000)
+def request_page(session: Session, params: dict) -> dict:
+    """GET one item_list page with 3 attempts and exponential backoff."""
+    last_error: Exception | None = None
+    for attempt in range(3):
+        if attempt:
+            time.sleep(2 ** (attempt - 1) * 2)
         try:
-            page.wait_for_selector('[data-e2e="followers-count"]', timeout=15000)
-        except Exception:
-            pass
-        page.wait_for_timeout(1000)
-        return profile_metadata(page)
-    except Exception:
-        return {}
-    finally:
+            response = session.get(ITEM_LIST_URL, params=params, timeout=30)
+            data = response.json()
+        except Exception as error:  # network, HTTP, or JSON decode failure
+            last_error = error
+            continue
+        status = data.get("statusCode", 0)
+        if status != 0:
+            status_msg = data.get("statusMsg") or ""
+            raise RuntimeError(f"API status {status}: {status_msg}")
+        return data
+    raise RuntimeError(f"item_list request failed after retries: {last_error}")
+
+def fetch_items(session: Session, sec_uid: str, limit: int, delay: float) -> list[dict]:
+    """Walk item_list backwards from now until limit or the feed runs out.
+
+    Stops at the sample limit, ``hasMorePrevious: false``, an empty page, a
+    repeated cursor, or 10 pages — whichever comes first. Raises only when the
+    very first page cannot be fetched after retries.
+    """
+    cursor_ms = int(time.time() * 1000)
+    seen_cursors = {cursor_ms}
+    seen_ids: set[str] = set()
+    items: list[dict] = []
+    for _ in range(MAX_PAGES):
+        data = request_page(session, item_list_params(sec_uid, cursor_ms))
+        page_items = data.get("itemList") or []
+        for page_item in page_items:
+            item_id = str(page_item.get("id") or page_item.get("aweme_id") or "")
+            if not item_id or item_id in seen_ids:
+                continue
+            seen_ids.add(item_id)
+            items.append(page_item)
+            if len(items) >= limit:
+                break
+        if len(items) >= limit or not page_items or not data.get("hasMorePrevious"):
+            break
+        try:
+            next_cursor = int(page_items[-1].get("createTime")) * 1000
+        except (TypeError, ValueError):
+            break
+        if next_cursor in seen_cursors:
+            break
+        seen_cursors.add(next_cursor)
+        cursor_ms = next_cursor
         time.sleep(delay)
+    return items[:limit]
 
+def hashtags_from_item(item: dict) -> list[str]:
+    """Collect up to 15 hashtags from textExtra, falling back to challenges."""
+    names: list[str] = []
+    for extra in item.get("textExtra") or []:
+        name = (extra or {}).get("hashtagName")
+        if name:
+            names.append(str(name))
+    if not names:
+        for challenge in item.get("challenges") or []:
+            name = (challenge or {}).get("title") or (challenge or {}).get("hashtagName")
+            if name:
+                names.append(str(name))
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for name in names:
+        key = name.lower()
+        if key not in seen:
+            seen.add(key)
+            ordered.append(name)
+    return ordered[:15]
 
-def build_creator(username: str, doc: dict, header: dict) -> CreatorRow:
-    """Turn a yt-dlp playlist document plus header counters into a creator row.
+def parse_post(item: dict, fallback_username: str) -> PostRow:
+    """Turn one item_list entry into a post row."""
+    author = item.get("author") or {}
+    stats = item.get("stats") or {}
+    author_stats = item.get("authorStats") or {}
+    images = (item.get("imagePost") or {}).get("images") or []
+    image_count = len(images)
+    post_id = str(item.get("id") or item.get("aweme_id") or "")
+    username = str(author.get("uniqueId") or fallback_username)
+    views = int(stats.get("playCount") or 0)
+    likes = int(stats.get("diggCount") or 0)
+    comments = int(stats.get("commentCount") or 0)
+    shares = int(stats.get("shareCount") or 0)
+    saves = int(stats.get("collectCount") or 0)
+    engagement = likes + comments + shares + saves
+    followers = int(author_stats.get("followerCount") or 0)
+    return PostRow(
+        username=username,
+        post_id=post_id,
+        post_type="carousel" if image_count > 1 else "image" if image_count == 1 else "video",
+        image_count=image_count,
+        post_url=f"https://www.tiktok.com/@{username}/video/{post_id}",
+        author_nickname=str(author.get("nickname") or ""),
+        followers=followers,
+        description=(item.get("desc") or "")[:200],
+        created_at=iso_from_timestamp(item.get("createTime")),
+        views=views,
+        likes=likes,
+        comments=comments,
+        shares=shares,
+        saves=saves,
+        reposts=None,
+        total_engagement=engagement,
+        engagement_rate=round(engagement / views * 100, 2) if views else 0.0,
+        save_rate=round(saves / views * 100, 2) if views else 0.0,
+        share_rate=round(shares / views * 100, 2) if views else 0.0,
+        reach_ratio=round(views / followers, 2) if followers else 0.0,
+        duration=int((item.get("video") or {}).get("duration") or 0),
+        hashtags=hashtags_from_item(item),
+        music_title=str((item.get("music") or {}).get("title") or ""),
+    )
+
+def build_creator(username: str, posts: list[PostRow], author_stats: dict) -> CreatorRow:
+    """Aggregate parsed posts into a creator summary row.
 
     Engagement rate is (likes + comments + shares + saves) / views * 100,
-    computed over the sampled videos only.
+    computed over the sampled posts only.
     """
-    entries = [e for e in (doc.get("entries") or []) if e and e.get("id")]
-    if not entries:
-        return CreatorRow(username=username, status="no_public_videos")
-
-    videos: list[VideoRow] = []
-    for entry in entries:
-        description = entry.get("description") or entry.get("title") or ""
-        videos.append(
-            VideoRow(
-                video_id=str(entry.get("id")),
-                description=description[:200],
-                created_at=iso_from_timestamp(entry.get("timestamp")),
-                view_count=int(entry.get("view_count") or 0),
-                like_count=int(entry.get("like_count") or 0),
-                comment_count=int(entry.get("comment_count") or 0),
-                share_count=int(entry.get("repost_count") or 0),
-                save_count=int(entry.get("save_count") or 0),
-                duration=int(entry.get("duration") or 0),
-                hashtags=hashtags_from_text(description)[:15],
-                music_title=str(entry.get("track") or ""),
-            )
-        )
-
-    views = [v.view_count for v in videos]
-    likes = [v.like_count for v in videos]
-    comments = [v.comment_count for v in videos]
-
-    followers = parse_count(header.get("followers", ""))
-    total_likes = parse_count(header.get("likes", ""))
-
+    views = [p.views for p in posts]
     total_views = sum(views)
-    total_interactions = (
-        sum(likes) + sum(comments) + sum(v.share_count for v in videos) + sum(v.save_count for v in videos)
-    )
-    engagement = round((total_interactions / total_views) * 100, 2) if total_views else 0.0
-    per_follower = round(statistics.fmean(views) / followers, 2) if followers and views else 0.0
+    engagement_total = sum(p.total_engagement for p in posts)
 
+    type_counts: dict[str, int] = {}
     tag_counter: dict[str, int] = {}
-    for video in videos:
-        for tag in video.hashtags:
+    for post in posts:
+        type_counts[post.post_type] = type_counts.get(post.post_type, 0) + 1
+        for tag in post.hashtags:
             tag_counter[tag] = tag_counter.get(tag, 0) + 1
+    counts_text = ", ".join(
+        f"{post_type}:{count}"
+        for post_type in ("video", "carousel", "image")
+        if (count := type_counts.get(post_type, 0))
+    )
     top_tags = ", ".join(
         tag for tag, _ in sorted(tag_counter.items(), key=lambda kv: kv[1], reverse=True)[:8]
     )
 
+    followers = int(author_stats.get("followerCount") or 0)
     return CreatorRow(
         username=username,
-        status="partial" if followers == 0 else "ok",
-        nickname=str(header.get("nickname", "")),
+        status="ok",
+        nickname=posts[0].author_nickname,
         followers=followers,
-        total_likes=total_likes,
-        video_count_sampled=len(videos),
+        total_likes=int(author_stats.get("heartCount") or 0),
+        post_count_sampled=len(posts),
+        post_type_counts=counts_text,
         avg_views=int(statistics.fmean(views)),
         median_views=int(statistics.median(views)),
         max_views=max(views),
         min_views=min(views),
-        avg_likes=int(statistics.fmean(likes)),
-        avg_comments=int(statistics.fmean(comments)),
-        engagement_rate=engagement,
-        views_per_follower=per_follower,
+        avg_likes=int(statistics.fmean(p.likes for p in posts)),
+        avg_comments=int(statistics.fmean(p.comments for p in posts)),
+        avg_shares=int(statistics.fmean(p.shares for p in posts)),
+        avg_saves=int(statistics.fmean(p.saves for p in posts)),
+        total_engagement=engagement_total,
+        engagement_rate=round(engagement_total / total_views * 100, 2) if total_views else 0.0,
+        views_per_follower=round(statistics.fmean(views) / followers, 2) if followers else 0.0,
         top_hashtags=top_tags,
-        videos=videos,
+        posts=posts,
     )
 
-
-def cadence(videos: list[VideoRow]) -> tuple[float, int]:
+def cadence(posts: list[PostRow]) -> tuple[float, int]:
     """Return posts per week and days since the newest post.
 
     posts_per_week of -1.0 means the sampled window is insufficient: fewer
@@ -213,7 +399,7 @@ def cadence(videos: list[VideoRow]) -> tuple[float, int]:
     posts_per_week is (n - 1) / span_days * 7 over the fractional span between
     the oldest and newest sampled post.
     """
-    stamps = sorted(v.created_at for v in videos if v.created_at)
+    stamps = sorted(post.created_at for post in posts if post.created_at)
     if not stamps:
         return -1.0, -1
     dates = [datetime.fromisoformat(s) for s in stamps]
@@ -226,61 +412,67 @@ def cadence(videos: list[VideoRow]) -> tuple[float, int]:
     per_week = round((len(dates) - 1) / span_days * 7, 2)
     return per_week, since_last
 
+def collect_creator(session: Session, username: str, limit: int, delay: float) -> CreatorRow:
+    """Resolve, fetch, and aggregate one creator."""
+    sec_uid = fetch_sec_uid(username)
+    time.sleep(delay)
+    if sec_uid is None:
+        return CreatorRow(username=username, status="unreachable")
+    try:
+        items = fetch_items(session, sec_uid, limit, delay)
+    except RuntimeError:
+        return CreatorRow(username=username, status="unreachable")
+    if not items:
+        return CreatorRow(username=username, status="no_public_posts")
+    posts = [parse_post(item, username) for item in items]
+    author_stats = items[0].get("authorStats") or {}
+    return build_creator(username, posts, author_stats)
 
 def write_reports(creators: list[CreatorRow], out_csv: Path) -> None:
-    """Write the CSV summary plus the raw JSON beside it."""
+    """Write the summary CSV, the per-post CSV, and the JSON beside them."""
     out_csv.parent.mkdir(parents=True, exist_ok=True)
+    posts_csv = out_csv.with_name(f"{out_csv.stem}_posts.csv")
     json_path = out_csv.with_suffix(".json")
 
     for creator in creators:
-        creator.posts_per_week, creator.days_since_last_post = cadence(creator.videos)
+        creator.posts_per_week, creator.days_since_last_post = cadence(creator.posts)
 
     json_path.write_text(
         json.dumps([asdict(c) for c in creators], ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
-    columns = [
-        "username",
-        "nickname",
-        "status",
-        "followers",
-        "total_likes",
-        "video_count_sampled",
-        "avg_views",
-        "median_views",
-        "max_views",
-        "min_views",
-        "avg_likes",
-        "avg_comments",
-        "engagement_rate",
-        "views_per_follower",
-        "posts_per_week",
-        "days_since_last_post",
-        "top_hashtags",
-    ]
     with out_csv.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=columns)
+        writer = csv.DictWriter(handle, fieldnames=SUMMARY_COLUMNS)
         writer.writeheader()
         for creator in creators:
             row = asdict(creator)
-            row.pop("videos", None)
-            writer.writerow({k: row.get(k, "") for k in columns})
+            row.pop("posts", None)
+            writer.writerow({k: row.get(k, "") for k in SUMMARY_COLUMNS})
 
-    print(f"wrote {out_csv} and {json_path}")
+    with posts_csv.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=POST_COLUMNS)
+        writer.writeheader()
+        for creator in creators:
+            for post in creator.posts:
+                row = asdict(post)
+                row["hashtags"] = "|".join(post.hashtags)
+                writer.writerow(
+                    {k: "" if row.get(k) is None else row.get(k, "") for k in POST_COLUMNS}
+                )
 
+    print(f"wrote {out_csv}, {posts_csv.name}, and {json_path.name}")
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Collect TikTok creator engagement metrics.")
     parser.add_argument("--users", required=True, help="File with one username per line")
-    parser.add_argument("--limit", type=int, default=30, help="Videos to sample per creator")
-    parser.add_argument("--out", default="data/creators.csv", help="Output CSV path")
+    parser.add_argument("--limit", type=int, default=30, help="Posts to sample per creator")
+    parser.add_argument("--out", default="data/creators.csv", help="Output summary CSV path")
     parser.add_argument(
         "--delay",
         type=float,
         default=float(os.environ.get("TT_DELAY", DEFAULT_DELAY)),
         help="Seconds between requests (minimum 2.5)",
     )
-    parser.add_argument("--headless", action="store_true", help="Run the browser headless")
     args = parser.parse_args()
     if args.delay < DEFAULT_DELAY:
         parser.error(f"--delay must be at least {DEFAULT_DELAY} seconds")
@@ -294,24 +486,13 @@ def main() -> None:
         raise SystemExit("no usernames found in the input file")
 
     creators: list[CreatorRow] = []
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=args.headless)
-        context = browser.new_context(user_agent=USER_AGENT, locale=LOCALE)
-        page = context.new_page()
-
-        for index, username in enumerate(usernames, start=1):
-            print(f"[{index}/{len(usernames)}] {username}", flush=True)
-            doc = fetch_profile(username, args.limit, args.delay)
-            if doc is None:
-                creators.append(CreatorRow(username=username, status="unreachable"))
-                continue
-            header = fetch_header(page, username, args.delay)
-            creators.append(build_creator(username, doc, header))
-
-        browser.close()
+    session = Session(impersonate="chrome")
+    for index, username in enumerate(usernames, start=1):
+        print(f"[{index}/{len(usernames)}] {username}", flush=True)
+        creators.append(collect_creator(session, username, args.limit, args.delay))
+        time.sleep(args.delay)
 
     write_reports(creators, Path(args.out))
-
 
 if __name__ == "__main__":
     main()

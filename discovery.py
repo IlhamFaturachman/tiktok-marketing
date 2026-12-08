@@ -96,6 +96,10 @@ class TrendingItem:
     share_count: int
     save_count: int
     duration: int
+    platform: str = "tiktok"
+    post_type: str = "video"
+    repost_count: int | None = None
+    total_engagement: int = 0
     hashtags: list[str] = field(default_factory=list)
     music_id: str = ""
     music_title: str = ""
@@ -146,7 +150,9 @@ def parse_item(item: dict, category: str) -> TrendingItem | None:
 
     return TrendingItem(
         video_id=str(video_id),
+        platform="tiktok",
         category=category,
+        post_type="video",
         description=(item.get("desc") or "")[:300],
         created_at=created_iso,
         author_username=author_username,
@@ -156,7 +162,9 @@ def parse_item(item: dict, category: str) -> TrendingItem | None:
         like_count=likes,
         comment_count=comments,
         share_count=shares,
+        repost_count=None,
         save_count=saves,
+        total_engagement=likes + comments + shares + saves,
         duration=int(video.get("duration") or 0),
         hashtags=[t for t in hashtags if t][:15],
         music_id=str(music.get("id") or ""),
@@ -315,6 +323,7 @@ def summarize(items: list[TrendingItem], top_n: int = 20) -> dict:
                 )
         category_detail[key] = {
             "items": len(group),
+            "post_types": dict(Counter(item.post_type for item in group)),
             "median_views": median(item.play_count for item in group) if group else 0,
             "total_views": sum(item.play_count for item in group),
             "top_videos": [
@@ -368,8 +377,10 @@ def summarize(items: list[TrendingItem], top_n: int = 20) -> dict:
 
 CSV_COLUMNS = [
     "video_id",
+    "platform",
     "video_url",
     "category",
+    "post_type",
     "author_username",
     "author_url",
     "author_followers",
@@ -379,7 +390,9 @@ CSV_COLUMNS = [
     "like_count",
     "comment_count",
     "share_count",
+    "repost_count",
     "save_count",
+    "total_engagement",
     "engagement_rate",
     "save_rate",
     "share_rate",
