@@ -32,6 +32,9 @@ tiktok-report = "tiktok_marketing.report:main"
 tiktok-load = "tiktok_marketing.loader:main"
 tiktok-api = "tiktok_marketing.api:main"
 
+[tool.setuptools.packages.find]
+include = ["tiktok_marketing*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
