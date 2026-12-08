@@ -48,12 +48,56 @@ python3 -m venv .venv
 
 # Single category, faster
 .venv/bin/python discovery.py --categories beauty_care,food --pages 4 --out data/trending.json
+
+# History snapshot: diff the current sweep against yesterday's stored counts,
+# rotate the snapshot, and write data/history/latest_diff.json.
+.venv/bin/python history.py --snapshot data/trending.json
 ```
+
+`latest_diff.json` buckets every tracked video_id:
+
+- **new** - first time seen in a snapshot.
+- **gainers** - still present with more views than the previous snapshot.
+- **dropped** - absent from the current sample. Absence in a 120-item sample is
+  NOT proof of decline: the explore feed is only a sample, and a video can fall
+  out of it while still growing.
+
+```bash
+# XLSX marketing report from the sweep + creator data + the latest diff.
+.venv/bin/python report.py \
+  --input data/trending.json \
+  --creators data/creators.csv \
+  --diff data/history/latest_diff.json \
+  --out data/marketing_report.xlsx
+```
+
+The report writes 5 sheets: **Overview**, **Videos**, **Categories**,
+**Creators**, and **Changes** (new / gainers / dropped).
+
+## Daily automation
+
+`run_daily.sh` runs the full pipeline: `mkdir -p data/history data/logs`, the
+discovery sweep, the history snapshot, and the report, then echoes every output
+path. Logs land in `data/logs/` when you redirect stdout/stderr.
+
+```bash
+./run_daily.sh
+
+# Crontab: every day at 07:00
+0 7 * * * cd /path/to/tiktok-marketing && ./run_daily.sh >> data/logs/cron.log 2>&1
+```
+
+## Validation layers
+
+TikTok Creative Center Trends (trends.tiktok.com) is the official free
+validation layer - use it to cross-check what discovery surfaces. The TikTok
+Research API is not available to commercial users, so it is not an option here.
 
 ## Conventions
 
 Raw JSON is the source of truth; CSV is derived from it. A failed transform never
-loses the scrape.
+loses the scrape. `discovery.py` writes `data/trending.json` plus a derived
+`data/trending.csv` with one row per video.
 
 Discovery has no browser and no locale setting: the feed region comes from
 the network/IP. In `profiles.py`, `timezone_id` and `TT_LOCALE` only change
@@ -73,7 +117,7 @@ posts_per_week = (N - 1) / span_days * 7
 
 ## Boundaries
 
-- **NEVER** commit anything under `data/` - the whole directory is git-ignored; it holds scraped personal data.
+- **NEVER** commit anything under `data/` - the whole directory is git-ignored; it holds scraped personal data. This includes the deliverables `data/marketing_report.xlsx`, `data/trending.csv`, and the history snapshots.
 - **NEVER** run more than one browser context per collector.
 - **ALWAYS** keep `--delay` at or above 2.5 seconds.
 - **ALWAYS** treat a CAPTCHA as terminal for that URL, not a retry signal.
@@ -85,6 +129,7 @@ posts_per_week = (N - 1) / span_days * 7
 | `yt-dlp` | Profile feed extraction; zero dependencies of its own |
 | `playwright` | Rendered profile header counters; discovery is HTTP-only |
 | `curl_cffi` | Direct explore API requests and TLS impersonation for yt-dlp |
+| `openpyxl` | XLSX export in `report.py` |
 
 ## Config
 

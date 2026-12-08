@@ -1,3 +1,4 @@
 yt-dlp>=2026.12.6
 curl_cffi>=0.13
 playwright>=1.65.3
+openpyxl>=3.1

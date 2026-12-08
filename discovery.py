@@ -21,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import random
@@ -29,6 +30,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from statistics import median
 
 from curl_cffi import requests as http
 from curl_cffi.requests.exceptions import RequestException
@@ -99,6 +101,12 @@ class TrendingItem:
     music_title: str = ""
     cover_url: str = ""
     language: str = ""
+    video_url: str = ""
+    author_url: str = ""
+    engagement_rate: float = 0.0
+    save_rate: float = 0.0
+    share_rate: float = 0.0
+    reach_ratio: float = 0.0
 
 
 def parse_item(item: dict, category: str) -> TrendingItem | None:
@@ -123,25 +131,44 @@ def parse_item(item: dict, category: str) -> TrendingItem | None:
         for entry in (item.get("textExtra") or item.get("challenges") or [])
     ]
 
+    author_username = str(author.get("uniqueId") or "")
+    followers = int(author_stats.get("followerCount") or 0)
+    plays = int(stats.get("playCount") or 0)
+    likes = int(stats.get("diggCount") or 0)
+    comments = int(stats.get("commentCount") or 0)
+    shares = int(stats.get("shareCount") or 0)
+    saves = int(stats.get("collectCount") or 0)
+
+    def rate(numerator: int, denominator: int) -> float:
+        return round(numerator / denominator * 100, 2) if denominator else 0.0
+
+    video_url = f"https://www.tiktok.com/@{author_username}/video/{video_id}" if author_username else ""
+
     return TrendingItem(
         video_id=str(video_id),
         category=category,
         description=(item.get("desc") or "")[:300],
         created_at=created_iso,
-        author_username=str(author.get("uniqueId") or ""),
+        author_username=author_username,
         author_nickname=str(author.get("nickname") or ""),
-        author_followers=int(author_stats.get("followerCount") or 0),
-        play_count=int(stats.get("playCount") or 0),
-        like_count=int(stats.get("diggCount") or 0),
-        comment_count=int(stats.get("commentCount") or 0),
-        share_count=int(stats.get("shareCount") or 0),
-        save_count=int(stats.get("collectCount") or 0),
+        author_followers=followers,
+        play_count=plays,
+        like_count=likes,
+        comment_count=comments,
+        share_count=shares,
+        save_count=saves,
         duration=int(video.get("duration") or 0),
         hashtags=[t for t in hashtags if t][:15],
         music_id=str(music.get("id") or ""),
         music_title=str(music.get("title") or ""),
         cover_url=str(video.get("cover") or ""),
         language=str(item.get("textLanguage") or ""),
+        video_url=video_url,
+        author_url=f"https://www.tiktok.com/@{author_username}" if author_username else "",
+        engagement_rate=rate(likes + comments + shares + saves, plays),
+        save_rate=rate(saves, plays),
+        share_rate=rate(shares, plays),
+        reach_ratio=round(plays / followers, 2) if followers else 0.0,
     )
 
 
@@ -276,9 +303,51 @@ def summarize(items: list[TrendingItem], top_n: int = 20) -> dict:
     def top(counter: Counter, limit: int) -> list[dict]:
         return [{"value": value, "count": count} for value, count in counter.most_common(limit)]
 
+    category_detail: dict[str, dict] = {}
+    for key in sorted({item.category for item in items}):
+        group = [item for item in items if item.category == key]
+        creator_counts = Counter(item.author_username for item in group if item.author_username)
+        creator_views: dict[str, int] = {}
+        for item in group:
+            if item.author_username:
+                creator_views[item.author_username] = (
+                    creator_views.get(item.author_username, 0) + item.play_count
+                )
+        category_detail[key] = {
+            "items": len(group),
+            "median_views": median(item.play_count for item in group) if group else 0,
+            "total_views": sum(item.play_count for item in group),
+            "top_videos": [
+                {
+                    "video_id": item.video_id,
+                    "video_url": item.video_url,
+                    "author": item.author_username,
+                    "views": item.play_count,
+                    "engagement_rate": item.engagement_rate,
+                    "description": item.description[:120],
+                }
+                for item in sorted(group, key=lambda i: i.play_count, reverse=True)[:10]
+            ],
+            "top_hashtags": top(
+                Counter(tag for item in group for tag in item.hashtags), 5
+            ),
+            "top_sounds": top(
+                Counter(item.music_title for item in group if item.music_title), 5
+            ),
+            "top_creators": [
+                {
+                    "value": name,
+                    "count": count,
+                    "total_views": creator_views.get(name, 0),
+                }
+                for name, count in creator_counts.most_common(5)
+            ],
+        }
+
     return {
         "total_items": len(items),
         "by_category": dict(Counter(item.category for item in items)),
+        "by_category_detail": category_detail,
         "languages": dict(languages.most_common(10)),
         "top_hashtags": top(hashtags, top_n),
         "top_sounds": top(sounds, top_n),
@@ -296,6 +365,41 @@ def summarize(items: list[TrendingItem], top_n: int = 20) -> dict:
         ],
     }
 
+
+CSV_COLUMNS = [
+    "video_id",
+    "video_url",
+    "category",
+    "author_username",
+    "author_url",
+    "author_followers",
+    "description",
+    "created_at",
+    "play_count",
+    "like_count",
+    "comment_count",
+    "share_count",
+    "save_count",
+    "engagement_rate",
+    "save_rate",
+    "share_rate",
+    "reach_ratio",
+    "duration",
+    "language",
+    "hashtags",
+    "music_title",
+]
+
+def write_csv(items: list[TrendingItem], out_path: Path) -> None:
+    """Write the flat CSV sibling of the JSON output."""
+    csv_path = out_path.with_suffix(".csv")
+    with csv_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=CSV_COLUMNS)
+        writer.writeheader()
+        for item in items:
+            row = asdict(item)
+            row["hashtags"] = "|".join(item.hashtags)
+            writer.writerow({column: row[column] for column in CSV_COLUMNS})
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Collect TikTok trending content by category.")
@@ -350,6 +454,7 @@ def main() -> None:
         "items": [asdict(item) for item in all_items],
     }
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_csv(all_items, out_path)
 
     summary = payload["summary"]
     print(f"\nwrote {out_path} with {len(all_items)} items")
