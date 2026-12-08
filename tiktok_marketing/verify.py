@@ -7,7 +7,7 @@ import random
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 YTDLP_TIMEOUT = 120
 ABSOLUTE_TOLERANCE = 10
@@ -107,7 +107,9 @@ def check_video(video_url):
         video_url,
     ]
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=YTDLP_TIMEOUT)
+        result = subprocess.run(
+            command, check=False, capture_output=True, text=True, timeout=YTDLP_TIMEOUT
+        )
     except subprocess.TimeoutExpired:
         return None, f"yt-dlp timed out after {YTDLP_TIMEOUT}s"
     except OSError as exc:
@@ -214,7 +216,7 @@ def main():
         report_items.append(entry)
 
     report = {
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "input": args.input,
         "sample_size": len(sampled),
         "summary": counts,

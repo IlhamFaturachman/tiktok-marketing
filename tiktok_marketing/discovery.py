@@ -28,7 +28,7 @@ import random
 import time
 from collections import Counter
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
 
@@ -126,7 +126,7 @@ def parse_item(item: dict, category: str) -> TrendingItem | None:
     created = item.get("createTime")
     created_iso = ""
     if isinstance(created, (int, float)) and created > 0:
-        created_iso = datetime.fromtimestamp(created, tz=timezone.utc).isoformat()
+        created_iso = datetime.fromtimestamp(created, tz=UTC).isoformat()
 
     hashtags = [
         str(entry.get("hashtagName") or entry.get("title") or "")
@@ -446,7 +446,7 @@ def main() -> None:
         print(f"collecting {name} ({category_id})", flush=True)
         try:
             items = collect_category(name, category_id, args.pages, args.delay)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - one category must not abort the sweep
             print(f"  failed: {type(exc).__name__}: {exc}", flush=True)
             continue
         print(f"  {len(items)} unique items", flush=True)
@@ -460,7 +460,7 @@ def main() -> None:
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "collected_at": datetime.now(timezone.utc).isoformat(),
+        "collected_at": datetime.now(UTC).isoformat(),
         "summary": summarize(all_items),
         "items": [asdict(item) for item in all_items],
     }

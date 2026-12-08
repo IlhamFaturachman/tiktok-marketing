@@ -11,9 +11,8 @@ Usage:
 import argparse
 import json
 import os
-import shutil
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 DEFAULT_SNAPSHOT = "data/trending.json"
 DEFAULT_HISTORY_DIR = "data/history"
@@ -41,7 +40,7 @@ def load_snapshot(path):
     with open(path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
     if not isinstance(data, dict):
-        raise ValueError(f"snapshot {path} is not a JSON object")
+        raise TypeError(f"snapshot {path} is not a JSON object")
     return data
 
 
@@ -50,14 +49,14 @@ def snapshot_id(data, path):
     raw = data.get("collected_at")
     if isinstance(raw, str) and raw.strip():
         try:
-            dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+            dt = datetime.fromisoformat(raw.strip())
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                dt = dt.replace(tzinfo=UTC)
+            return dt.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
         except ValueError:
             pass
     mtime = os.path.getmtime(path)
-    return datetime.fromtimestamp(mtime, tz=timezone.utc).strftime(
+    return datetime.fromtimestamp(mtime, tz=UTC).strftime(
         "%Y%m%dT%H%M%SZ")
 
 
@@ -65,11 +64,11 @@ def parse_collected_at(raw):
     if not isinstance(raw, str) or not raw.strip():
         return None
     try:
-        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(raw.strip())
     except ValueError:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt
 
 

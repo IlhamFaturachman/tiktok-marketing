@@ -7,16 +7,32 @@ path.
 **Hard limits:** TikTok only — Instagram and YouTube collectors are not
 implemented. True repost counts are NOT exposed by the creator API (only
 `shareCount`); keyword/tag search is dead (CAPTCHA or empty payloads, verified
-2026-12-08 — see `AGENTS.md`).
+2026-12-08 — see `AGENTS.md`). Scraping must run on an **Indonesian IP**: the
+feed is IP-region-aware and there is no locale override (see
+`docs/OPERATIONS.md`).
 
 ## Install
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
+.venv/bin/python -m pip install -e ".[dev]"
 ```
 
+Runtime dependencies: `yt-dlp`, `curl_cffi`, `openpyxl` (collectors + report),
+`psycopg[binary,pool]` (Postgres), `fastapi` + `uvicorn[standard]` (API).
+
 ## Quickstart
+
+### 1. Database
+
+Copy `.env.example` to `.env`, set `DATABASE_URL` (dev cluster: Postgres 18 at
+`127.0.0.1:5433`, user `postgres`, trust auth), then create the tables:
+
+```bash
+make db-init        # runs scripts/bootstrap_db.sh
+```
+
+### 2. Collect
 
 ```bash
 # Discovery sweep: what is trending right now per category?
@@ -39,14 +55,47 @@ python3 -m venv .venv
   --out data/reports/marketing_report.xlsx
 ```
 
-Each module is also installed as a console script: `tiktok-discover`,
+Makefile shortcuts: `make discover`, `make profiles`, `make verify`,
+`make report`.
+
+Each collector is also installed as a console script: `tiktok-discover`,
 `tiktok-profiles`, `tiktok-history`, `tiktok-verify`, `tiktok-report`.
+
+### 3. Load into Postgres
+
+```bash
+make db-load        # or: tiktok-load
+# equivalent to:
+.venv/bin/python -m tiktok_marketing.loader \
+  --input data/trending.json \
+  --creators data/creators.csv \
+  --posts data/creators_posts.csv \
+  --diff data/history/latest_diff.json \
+  --verification data/verification.json
+```
+
+Idempotent: rerunning overwrites rows keyed by primary key.
+
+### 4. Serve the API
+
+```bash
+make api            # or: tiktok-api
+# equivalent to:
+.venv/bin/python -m uvicorn tiktok_marketing.api:app --reload
+```
+
+Interactive docs at `http://127.0.0.1:8000/docs`. Set `API_KEY` in `.env` to
+require bearer auth; see `docs/API.md` for every endpoint.
 
 ## Full daily pipeline
 
 ```bash
 ./scripts/run_daily.sh
 ```
+
+Runs discovery → verification → history snapshot → report → Postgres loader,
+sources `.env` first, logs failures to `data/logs/errors.log`, and alerts
+`ALERT_WEBHOOK_URL` when set.
 
 ## Outputs
 
@@ -57,6 +106,7 @@ Each module is also installed as a console script: `tiktok-discover`,
 | `data/verification.json` | verify |
 | `data/history/latest_diff.json` | history |
 | `data/reports/marketing_report.xlsx` | report |
+| Postgres tables (see `docs/DATA_CONTRACT.md`) | loader |
 
 ## Layout
 
@@ -67,14 +117,25 @@ tiktok_marketing/
   verify.py      # live re-check of sampled items (yt-dlp)
   history.py     # snapshot diffing
   report.py      # XLSX export
+  loader.py      # Postgres load (snapshots, trending_items, creators, ...)
+  api.py         # FastAPI app (create_app)
   config.py      # shared USER_AGENT / DEFAULT_DELAY
   timeutils.py   # timestamp conversion
-scripts/run_daily.sh
+scripts/
+  run_daily.sh   # full pipeline + loader
+  bootstrap_db.sh
+docs/            # API.md, DATA_CONTRACT.md, OPERATIONS.md, COMPLIANCE.md
 tests/
 ```
 
 ## Operational notes
 
-See [AGENTS.md](AGENTS.md) for verified-dead endpoints, rate-limit rules
-(`--delay` at or above 2.5s), error statuses, troubleshooting, and the
-full data conventions.
+- [AGENTS.md](AGENTS.md) — verified-dead endpoints, rate-limit rules, error
+  statuses, troubleshooting, full data conventions.
+- [docs/DATA_CONTRACT.md](docs/DATA_CONTRACT.md) — tables, columns, snapshot
+  semantics, metric formulas.
+- [docs/API.md](docs/API.md) — auth, CORS, endpoints, curl examples.
+- [docs/OPERATIONS.md](docs/OPERATIONS.md) — local/managed Postgres, bootstrap,
+  cron, backups, retention, alert webhook, Indonesian-IP requirement.
+- [docs/COMPLIANCE.md](docs/COMPLIANCE.md) — ToS risk, PII minimization,
+  retention, access control.

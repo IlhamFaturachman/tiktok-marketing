@@ -35,8 +35,11 @@ Tested live on 2026-12-08 from an Indonesian residential IP:
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
+.venv/bin/python -m pip install -e ".[dev]"
 ```
+
+Runtime deps: `yt-dlp`, `curl_cffi`, `openpyxl`, `psycopg[binary,pool]`,
+`fastapi`, `uvicorn[standard]`.
 
 ## Commands
 
@@ -85,12 +88,38 @@ The report writes 9 sheets, in order: **Read me**, **Overview**, **Content**,
 **Categories**, **Creator posts**, **Creators**, **Changes** (new / gainers /
 dropped), **Verification**, and **Recommendations**.
 
+## Postgres + API
+
+```bash
+# Create tables (idempotent)
+make db-init          # scripts/bootstrap_db.sh
+
+# Load pipeline outputs into Postgres (idempotent)
+make db-load          # or: tiktok-load
+.venv/bin/python -m tiktok_marketing.loader \
+  --input data/trending.json \
+  --creators data/creators.csv \
+  --posts data/creators_posts.csv \
+  --diff data/history/latest_diff.json \
+  --verification data/verification.json
+
+# Serve the REST API
+make api              # or: tiktok-api
+.venv/bin/python -m uvicorn tiktok_marketing.api:app --reload
+```
+
+Connection settings come from `.env` (`DATABASE_URL`, `TEST_DATABASE_URL`,
+`API_KEY`, `CORS_ORIGINS` — copy `.env.example`). Endpoint reference:
+`docs/API.md`; schema and metric formulas: `docs/DATA_CONTRACT.md`.
+
 ## Daily automation
 
-`scripts/run_daily.sh` runs the full pipeline: `mkdir -p data/history data/logs`, the
-discovery sweep, verification, the history snapshot, and the report, then
-echoes every output path. Logs land in `data/logs/` when you redirect
-stdout/stderr.
+`scripts/run_daily.sh` runs the full pipeline: sources `.env` if present,
+`mkdir -p data/history data/logs data/reports`, the discovery sweep,
+verification, the history snapshot, the report, and the Postgres loader, then
+echoes every output path. On failure it appends a timestamped line to
+`data/logs/errors.log` and POSTs `{"text": "..."}` to `ALERT_WEBHOOK_URL` when
+set (best effort).
 
 ```bash
 ./scripts/run_daily.sh
@@ -126,7 +155,8 @@ Discovery CSV fields: `video_id`, `platform`, `video_url`, `category`,
 
 Everything is HTTP-only. The feed region comes from the network/IP; there is no
 locale setting to steer it. Locale options only change displayed times and
-labels, never which feed you get.
+labels, never which feed you get. **Scraping must run on an Indonesian IP** —
+see `docs/OPERATIONS.md`.
 
 Engagement rate is interactions over sampled views, never per-follower.
 
@@ -156,15 +186,20 @@ posts_per_week = (N - 1) / span_days * 7
 | `yt-dlp` | secUid bootstrap and live verification sampling; zero dependencies of its own |
 | `curl_cffi` | Direct explore/creator API requests and TLS impersonation for yt-dlp |
 | `openpyxl` | XLSX export in `tiktok_marketing/report.py` |
+| `psycopg[binary,pool]` | Postgres connection pooling for the loader and API |
+| `fastapi` + `uvicorn[standard]` | REST API (`tiktok_marketing/api.py`) |
 
 ## Config
 
-No secrets required.
-
 | Variable | Default | Purpose |
 |---|---|---|
+| `DATABASE_URL` | — | Postgres DSN for the loader and API |
+| `TEST_DATABASE_URL` | — | Postgres DSN for pytest |
+| `API_KEY` | unset | Bearer token for the API; unset = no auth |
+| `CORS_ORIGINS` | unset | Comma-separated allowed CORS origins |
 | `TT_DELAY` | `2.5` | Seconds between requests; applies to every collector, `--delay` below 2.5 is rejected |
 | `TT_LOCALE` | `en-US` | Display locale; labels only |
+| `ALERT_WEBHOOK_URL` | unset | Webhook POSTed `{"text": "..."}` on pipeline failure; unset = off |
 
 ## Error Handling
 

@@ -1,12 +1,26 @@
 PY ?= .venv/bin/python
 
-.PHONY: install daily discover profiles verify report test lint
+.PHONY: install daily db-init db-load api discover profiles verify report test lint
 
 install:
 	$(PY) -m pip install -e ".[dev]"
 
 daily:
 	./scripts/run_daily.sh
+
+db-init:
+	./scripts/bootstrap_db.sh
+
+db-load:
+	$(PY) -m tiktok_marketing.loader \
+		--input data/trending.json \
+		--creators data/creators.csv \
+		--posts data/creators_posts.csv \
+		--diff data/history/latest_diff.json \
+		--verification data/verification.json
+
+api:
+	$(PY) -m uvicorn tiktok_marketing.api:app --reload
 
 discover:
 	$(PY) -m tiktok_marketing.discovery --categories all --pages 4 --out data/trending.json

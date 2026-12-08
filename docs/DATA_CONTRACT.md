@@ -1,0 +1,173 @@
+# Data Contract
+
+This document is the single source of truth for the Postgres schema the loader
+writes and the API reads. Names are contractual; treat them as stable.
+
+## Conventions
+
+- Every table except `verification_runs` has a `loaded_at timestamptz`
+  column, `DEFAULT now()`, set on insert (`verification_runs` identifies its
+  row by `generated_at`, which is `UNIQUE`).
+- All rate/ratio columns are `numeric` rounded to 2 decimals; percentages are
+  stored as percent (e.g. `4.25` = 4.25%).
+- `snapshot_id` is the collector's UTC snapshot stamp, e.g.
+  `20261208T115654Z` — the same id that names the history snapshot files.
+- The loader is **idempotent**: rerunning it against the same inputs overwrites
+  rows keyed by their primary keys instead of duplicating them.
+
+## Tables
+
+### `snapshots`
+
+One row per discovery run.
+
+| Column | Type | Notes |
+|---|---|---|
+| `snapshot_id` | text PK | UTC snapshot stamp, e.g. `20261208T115654Z` |
+| `collected_at` | timestamptz | when the sweep ran |
+| `item_count` | int | number of items in the sweep |
+| `summary` | jsonb | collector summary (per-category counts, etc.) |
+| `loaded_at` | timestamptz | insert time, default `now()` |
+
+### `trending_items`
+
+One row per trending video, per snapshot.
+
+| Column | Type | Notes |
+|---|---|---|
+| `snapshot_id` | text FK → snapshots | part of PK |
+| `video_id` | text | TikTok video id, part of PK |
+| `platform` | text | always `tiktok` (single-platform toolkit) |
+| `category` | text | explore category slug, e.g. `singing_dancing` |
+| `post_type` | text | `video`, `carousel`, or `image` |
+| `description` | text | caption |
+| `created_at` | timestamptz | post publish time |
+| `author_username`, `author_nickname` | text | author identity |
+| `author_followers` | bigint | author's follower count at collection time |
+| `play_count`, `like_count`, `comment_count`, `share_count`, `save_count` | bigint | raw counters |
+| `repost_count` | bigint, **nullable** | always NULL — see "Nullable reposts" |
+| `total_engagement` | bigint | see formulas |
+| `engagement_rate`, `save_rate`, `share_rate` | numeric(8,2) | percent over views |
+| `reach_ratio` | numeric(12,2) | views / followers |
+| `duration` | int | seconds |
+| `language` | text | |
+| `hashtags` | text[] | |
+| `music_id`, `music_title` | text | |
+| `cover_url`, `video_url`, `author_url` | text | |
+
+PK: `(snapshot_id, video_id)`.
+
+### `creators`
+
+One row per creator, per profiles run (latest run wins).
+
+| Column | Type | Notes |
+|---|---|---|
+| `username` | text PK | handle without `@` |
+| `nickname` | text | |
+| `status` | text | `ok`, `partial`, `no_public_videos`, `unreachable` |
+| `followers` | bigint | |
+| `total_likes` | bigint | lifetime `heartCount` from the API |
+| `post_count_sampled` | int | posts in the sample window |
+| `post_type_counts` | text | e.g. `video:24, carousel:6` |
+| `avg_views`, `median_views`, `max_views`, `min_views` | bigint | over sampled posts |
+| `avg_likes`, `avg_comments`, `avg_shares`, `avg_saves` | bigint | over sampled posts |
+| `total_engagement` | bigint | sum over sampled posts |
+| `engagement_rate` | numeric(8,2) | percent |
+| `views_per_follower` | numeric(12,2) | |
+| `posts_per_week` | numeric(8,2) | `-1` when the sample window is under 7 days |
+| `days_since_last_post` | int | `-1` when no timestamp exists |
+| `top_hashtags` | text | up to 8, comma separated |
+| `loaded_at` | timestamptz | |
+
+### `creator_posts`
+
+One row per sampled post.
+
+| Column | Type | Notes |
+|---|---|---|
+| `post_id` | text PK | |
+| `platform` | text | always `tiktok` |
+| `username` | text | creator handle |
+| `post_type` | text | `video`, `carousel`, or `image` |
+| `image_count` | int | carousel size |
+| `post_url` | text | |
+| `author_nickname` | text | |
+| `followers` | bigint | at collection time |
+| `description` | text | truncated to 200 chars by the collector |
+| `created_at` | timestamptz | |
+| `views`, `likes`, `comments`, `shares`, `saves` | bigint | raw counters |
+| `reposts` | bigint, **nullable** | always NULL — see "Nullable reposts" |
+| `total_engagement` | bigint | |
+| `engagement_rate`, `save_rate`, `share_rate` | numeric(8,2) | percent |
+| `reach_ratio` | numeric(12,2) | |
+| `duration` | int | seconds |
+| `hashtags` | text[] | |
+| `music_title` | text | |
+| `loaded_at` | timestamptz | |
+
+### `verification_runs`
+
+One row per verify run.
+
+| Column | Type | Notes |
+|---|---|---|
+| `run_id` | bigserial PK | |
+| `generated_at` | timestamptz UNIQUE | from the verification JSON |
+| `input` | text | discovery JSON path verified |
+| `sample_size` | int | sampled items |
+| `checked`, `matched`, `mismatched`, `failed`, `unsupported` | int | summary counters |
+| `payload` | jsonb | full verification report |
+
+### `diffs`
+
+One row per history diff.
+
+| Column | Type | Notes |
+|---|---|---|
+| `diff_id` | text PK | current snapshot stamp |
+| `current_snapshot` | text | current snapshot stamp/id |
+| `previous_snapshot` | text | previous snapshot file/id |
+| `current_collected_at`, `previous_collected_at` | timestamptz | |
+| `window_hours` | numeric(10,2) | hours between the two sweeps |
+| `payload` | jsonb | full diff (new / gainers / dropped buckets) |
+| `loaded_at` | timestamptz | |
+
+## Snapshot semantics
+
+- A discovery run produces a snapshot JSON (`collected_at`, `summary`,
+  `items`) whose `snapshot_id` is derived from `collected_at`.
+- `trending_items` rows are immutable per `snapshot_id`: a new sweep inserts
+  new rows and a new `snapshots` row; history files under `data/history/`
+  keep the raw JSON.
+- **Latest snapshot rule:** "current" always means the snapshot with the
+  greatest `collected_at` (ties broken by `loaded_at`; equivalently, the
+  newest `snapshot_id`, since the UTC stamp sorts lexicographically). The
+  API's snapshot-scoped endpoints (`/overview`, `/categories`, `/trending`,
+  …) read only the latest snapshot, not a union across snapshots.
+
+## Metric formulas
+
+Let `views = play_count` (sampled), `interactions = likes + comments + shares
++ saves`.
+
+| Metric | Formula | Notes |
+|---|---|---|
+| `total_engagement` | `likes + comments + shares + saves` | |
+| `engagement_rate` | `total_engagement / views * 100` | percent over sampled views, never per-follower |
+| `save_rate` | `saves / views * 100` | percent |
+| `share_rate` | `shares / views * 100` | percent |
+| `reach_ratio` | `views / followers` | `0` when followers are unknown |
+| `views_per_follower` | `mean(views) / followers` | creator level |
+| `posts_per_week` | `(n - 1) / span_days * 7` | `-1` when the sampled window is under 7 days (not extrapolated) |
+| `days_since_last_post` | whole days from now to newest sampled post | `-1` when no timestamp exists |
+
+Division-by-zero is guarded upstream: any metric with `views = 0` or
+`followers = 0` stores `0`.
+
+## Nullable reposts
+
+`repost_count` / `reposts` exist as columns so consumers never see a missing
+field, but they are **always NULL**: the TikTok creator API does not expose
+true repost counts (only `shareCount`, which is shares, not reposts).
+Never back-fill them with share counts.

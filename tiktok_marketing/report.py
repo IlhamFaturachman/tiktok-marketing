@@ -319,15 +319,15 @@ def sheet_overview(wb: Workbook, data: dict) -> None:
         top_creator = _top_detail(cd, "top_creators")
         if not top_tag:
             top_tag = next(iter(_top_counts(
-                (tag for it in cat_items for tag in (it.get("hashtags") or []))
+                tag for it in cat_items for tag in (it.get("hashtags") or [])
             )), "")
         if not top_sound:
             top_sound = next(iter(_top_counts(
-                (_text(it.get("music_title")) for it in cat_items)
+                _text(it.get("music_title")) for it in cat_items
             )), "")
         if not top_creator:
             top_creator = next(iter(_top_counts(
-                (_text(it.get("author_username")) for it in cat_items)
+                _text(it.get("author_username")) for it in cat_items
             )), "")
         cat_count = _num(cd.get("items"), len(cat_items)) or len(cat_items)
         cat_rows.append([
@@ -506,7 +506,7 @@ def sheet_changes(wb: Workbook, diff_path: Path) -> None:
             row = _note(ws, row, "No entries.")
             continue
         if isinstance(entries, dict):
-            entries = [dict(value=value, **{"key": key}) if not isinstance(value, dict) else {"key": key, **value}
+            entries = [{"value": value, "key": key} if not isinstance(value, dict) else {"key": key, **value}
                        for key, value in entries.items()]
         headers = sorted({key for entry in entries if isinstance(entry, dict) for key in entry})
         rows = [[entry.get(header, "") for header in headers] for entry in entries if isinstance(entry, dict)]

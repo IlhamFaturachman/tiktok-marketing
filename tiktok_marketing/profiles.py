@@ -29,7 +29,7 @@ import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from curl_cffi.requests import Session
@@ -172,7 +172,9 @@ def fetch_sec_uid(username: str) -> str | None:
         f"https://www.tiktok.com/@{username}",
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        proc = subprocess.run(
+            cmd, check=False, capture_output=True, text=True, timeout=120
+        )
     except (subprocess.TimeoutExpired, OSError):
         return None
     if not proc.stdout.strip():
@@ -230,7 +232,7 @@ def request_page(session: Session, params: dict) -> dict:
         try:
             response = session.get(ITEM_LIST_URL, params=params, timeout=30)
             data = response.json()
-        except Exception as error:  # network, HTTP, or JSON decode failure
+        except Exception as error:  # noqa: BLE001 - network, HTTP, or JSON decode failure
             last_error = error
             continue
         status = data.get("statusCode", 0)
@@ -400,7 +402,7 @@ def cadence(posts: list[PostRow]) -> tuple[float, int]:
     if not stamps:
         return -1.0, -1
     dates = [datetime.fromisoformat(s) for s in stamps]
-    since_last = (datetime.now(timezone.utc) - dates[-1]).days
+    since_last = (datetime.now(UTC) - dates[-1]).days
     if len(dates) < 2:
         return -1.0, since_last
     span_days = (dates[-1] - dates[0]).total_seconds() / 86400
