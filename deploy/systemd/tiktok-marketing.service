@@ -1,0 +1,21 @@
+[Unit]
+Description=TikTok marketing daily pipeline (discovery, verify, history, report, load)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=tiktok
+Group=tiktok
+WorkingDirectory=/opt/tiktok-marketing
+# "-" prefix: start even if the .env file is missing (run_daily.sh tolerates it too).
+EnvironmentFile=-/opt/tiktok-marketing/.env
+ExecStart=/bin/bash /opt/tiktok-marketing/scripts/run_daily.sh
+Nice=10
+IOSchedulingClass=best-effort
+TimeoutStartSec=2h
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

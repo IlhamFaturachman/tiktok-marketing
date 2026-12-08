@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Daily TikTok marketing pipeline:
-# discovery -> verification -> history snapshot -> XLSX report -> Postgres load.
+# discovery -> creator profiles -> verification -> history snapshot -> XLSX report -> Postgres load.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -50,6 +50,16 @@ trap 'on_error $? $LINENO "$BASH_COMMAND"' ERR
 
 "$PY" -m tiktok_marketing.history \
   --snapshot data/trending.json
+
+if [ ! -f data/creators.txt ]; then
+  echo "missing data/creators.txt; copy config/creators.example.txt and edit it" >&2
+  exit 1
+fi
+
+"$PY" -m tiktok_marketing.profiles \
+  --users data/creators.txt \
+  --limit 30 \
+  --out data/creators.csv
 
 "$PY" -m tiktok_marketing.report \
   --input data/trending.json \

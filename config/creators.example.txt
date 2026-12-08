@@ -1,0 +1,5 @@
+# One public TikTok username per line (no @). Lines starting with # are ignored.
+# Copy this file to data/creators.txt and replace the example with the
+# creators you actually track. The daily pipeline refreshes every listed
+# creator and keeps all post types (video, carousel, image).
+tiktok

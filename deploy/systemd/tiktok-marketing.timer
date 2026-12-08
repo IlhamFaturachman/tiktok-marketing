@@ -1,0 +1,11 @@
+[Unit]
+Description=Run tiktok-marketing daily pipeline at 06:00 Asia/Jakarta
+
+[Timer]
+OnCalendar=*-*-* 06:00:00 Asia/Jakarta
+Persistent=true
+RandomizedDelaySec=300
+Unit=tiktok-marketing.service
+
+[Install]
+WantedBy=timers.target

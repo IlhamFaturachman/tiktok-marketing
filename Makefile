@@ -1,6 +1,6 @@
 PY ?= .venv/bin/python
 
-.PHONY: install daily db-init db-load api discover profiles verify report test lint
+.PHONY: install daily db-init db-load api discover profiles verify report test lint up down logs pipeline backup
 
 install:
 	$(PY) -m pip install -e ".[dev]"
@@ -21,6 +21,21 @@ db-load:
 
 api:
 	$(PY) -m uvicorn tiktok_marketing.api:app --reload
+
+up:
+	docker compose up -d --build
+
+down:
+	docker compose down
+
+logs:
+	docker compose logs -f api
+
+pipeline:
+	docker compose --profile tools run --rm pipeline
+
+backup:
+	./scripts/backup_db.sh
 
 discover:
 	$(PY) -m tiktok_marketing.discovery --categories all --pages 4 --out data/trending.json

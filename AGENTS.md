@@ -65,7 +65,16 @@ Runtime deps: `yt-dlp`, `curl_cffi`, `openpyxl`, `psycopg[binary,pool]`,
 # Verification: sample N items (plus the top N by views) from the discovery
 # JSON, re-check them live through yt-dlp, and write data/verification.json.
 .venv/bin/python -m tiktok_marketing.verify --input data/trending.json --sample 10 --top 5
+
+# Production stack: Postgres 18 + API + one-off pipeline profile.
+make up             # docker compose up -d --build
+make pipeline       # docker compose --profile tools run --rm pipeline
+make backup         # pg_dump + sha256 + retention
+make down
 ```
+
+CI runs ruff and the 66-test pytest suite against a Postgres 18 service on
+Python 3.12 and 3.13; see `.github/workflows/ci.yml`.
 
 `latest_diff.json` buckets every tracked video_id:
 
@@ -115,11 +124,11 @@ Connection settings come from `.env` (`DATABASE_URL`, `TEST_DATABASE_URL`,
 ## Daily automation
 
 `scripts/run_daily.sh` runs the full pipeline: sources `.env` if present,
-`mkdir -p data/history data/logs data/reports`, the discovery sweep,
-verification, the history snapshot, the report, and the Postgres loader, then
-echoes every output path. On failure it appends a timestamped line to
-`data/logs/errors.log` and POSTs `{"text": "..."}` to `ALERT_WEBHOOK_URL` when
-set (best effort).
+`mkdir -p data/history data/logs data/reports`, the discovery sweep, creator
+profiles, verification, the history snapshot, the report, and the Postgres
+loader, then echoes every output path. On failure it appends a timestamped line
+to `data/logs/errors.log` and POSTs `{"text": "..."}` to `ALERT_WEBHOOK_URL`
+when set (best effort).
 
 ```bash
 ./scripts/run_daily.sh

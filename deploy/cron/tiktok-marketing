@@ -1,0 +1,14 @@
+# Crontab for the tiktok-marketing daily pipeline.
+# Install with:  crontab -u tiktok deploy/cron/tiktok-marketing   (as root)
+#            or:  crontab deploy/cron/tiktok-marketing            (as the service user)
+#
+# Runs daily at 06:00 in the system's local timezone.
+# For a fixed Asia/Jakarta schedule regardless of the host timezone, set:
+#   CRON_TZ=Asia/Jakarta
+# at the top of the installed crontab (supported by cronie and vixie-cron).
+#
+# This is the fallback scheduler. Prefer launchd (macOS) or the systemd
+# timer (Linux) shown in docs/SCHEDULING.md; do not enable more than one
+# scheduler at a time or collections will overlap.
+
+0 6 * * * cd /opt/tiktok-marketing && /bin/bash scripts/run_daily.sh >> data/logs/cron.log 2>&1

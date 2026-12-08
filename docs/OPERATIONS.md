@@ -1,5 +1,9 @@
 # Operations Guide
 
+Related runbooks: [DEPLOYMENT.md](DEPLOYMENT.md) (Docker stack),
+[SCHEDULING.md](SCHEDULING.md) (launchd/systemd/cron), and
+[BACKUP.md](BACKUP.md) (dumps, checksums, restore).
+
 ## Environments
 
 ### Local dev: Postgres 18 on this machine
