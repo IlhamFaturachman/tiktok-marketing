@@ -1,16 +1,21 @@
 """Trending content discovery for TikTok marketing research.
 
-Drives the public /explore feed in a real browser and captures the
-`/api/explore/item_list/` responses the page itself issues. Each response holds
-the full item payload: play/like/comment/share counts, author stats, hashtags,
-music, duration, and cover art.
+Calls the public `/api/explore/item_list/` endpoint directly over HTTPS. No
+browser, no feed scrolling, no video decoding. Each request returns up to 30
+items; repeating it with the same device id yields fresh batches, so pagination
+is a short loop instead of a rendered page.
 
-The feed is region-aware: TikTok decides the region from your network/IP
-address, not from the browser timezone. The timezone_id below only affects
-how timestamps are displayed, so point it at the market you are studying.
+Verified live against the Indonesian feed: `count` above 30 is rejected with
+`statusCode 10201`, `cursor` is ignored unless the request is signed, and a
+fixed `device_id` plus the literal `X-Bogus=1` the web page sends is enough to
+keep receiving new batches. Four requests produced 104 unique items for one
+category.
+
+The feed is region-aware through the network/IP. There is no account, cookie,
+or browser session in this path.
 
 Usage:
-    python discovery.py --categories all --scrolls 8 --out data/trending.json
+    python discovery.py --categories all --pages 5 --out data/trending.json
 """
 
 from __future__ import annotations
@@ -18,47 +23,58 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import urllib.parse
+import random
+import time
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from curl_cffi import requests as http
+from curl_cffi.requests.exceptions import RequestException
 
-EXPLORE_URL = "https://www.tiktok.com/explore"
-ITEM_LIST_MARKER = "/api/explore/item_list/"
+EXPLORE_API = "https://www.tiktok.com/api/explore/item_list/"
+PAGE_SIZE = 30
+MAX_PAGES = 10
+DEVICE_ID = str(random.randint(10**18, 10**19 - 1))
 
-# Category ids as published by the page itself in webapp.explore.categoryList.
-# The chip label is what the page renders; the id is what the API receives.
-CATEGORIES: dict[str, tuple[str, int]] = {
-    "all": ("All", 120),
-    "shows": ("Shows", 101),
-    "daily_life": ("Daily Life", 105),
-    "singing_dancing": ("Singing & Dancing", 119),
-    "education": ("Education", 116),
-    "games": ("Games", 103),
-    "anime_comics": ("Anime & Comics", 100),
-    "comedy": ("Comedy", 104),
-    "sports": ("Sports", 112),
-    "society": ("Society", 114),
-    "relationship": ("Relationship", 107),
-    "cars": ("Cars", 115),
-    "food": ("Food", 111),
-    "beauty_care": ("Beauty Care", 102),
-    "family": ("Family", 106),
-    "technology": ("Technology", 118),
-    "animals": ("Animals", 113),
-    "outfit": ("Outfit", 109),
-    "lipsync": ("Lipsync", 110),
-    "drama": ("Drama", 108),
-    "fitness_health": ("Fitness & Health", 117),
+# Category ids published by the page in webapp.explore.categoryList.
+# 120 is the mixed "All" feed; the sweep excludes it so items are not
+# collected twice under two labels.
+CATEGORIES: dict[str, int] = {
+    "all": 120,
+    "shows": 101,
+    "daily_life": 105,
+    "singing_dancing": 119,
+    "education": 116,
+    "games": 103,
+    "anime_comics": 100,
+    "comedy": 104,
+    "sports": 112,
+    "society": 114,
+    "relationship": 107,
+    "cars": 115,
+    "food": 111,
+    "beauty_care": 102,
+    "family": 106,
+    "technology": 118,
+    "animals": 113,
+    "outfit": 109,
+    "lipsync": 110,
+    "drama": 108,
+    "fitness_health": 117,
 }
 
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
+HEADERS = {
+    "User-Agent": USER_AGENT,
+    "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://www.tiktok.com/explore",
+}
+SESSION = http.Session(impersonate="chrome")
 
 
 @dataclass
@@ -129,79 +145,96 @@ def parse_item(item: dict, category: str) -> TrendingItem | None:
     )
 
 
-def capture_bodies(page, sink: list[tuple[str, dict]]):
-    """Register a response listener that appends (url, payload) for every item_list response.
+def response_params(category_id: int) -> dict[str, str]:
+    """Build the query string the explore page itself sends."""
+    return {
+        "aid": "1988",
+        "app_language": "en",
+        "app_name": "tiktok_web",
+        "browser_language": "en-US",
+        "browser_name": "Mozilla",
+        "browser_online": "true",
+        "browser_platform": "MacIntel",
+        "browser_version": USER_AGENT,
+        "channel": "tiktok_web",
+        "cookie_enabled": "true",
+        "count": str(PAGE_SIZE),
+        "device_platform": "web_pc",
+        "focus_state": "true",
+        "from_page": "explore",
+        "history_len": "2",
+        "is_fullscreen": "false",
+        "is_page_visible": "true",
+        "language": "en",
+        "os": "mac",
+        "priority_region": "ID",
+        "referer": "",
+        "region": "ID",
+        "screen_height": "1080",
+        "screen_width": "1920",
+        "tz_name": "Asia/Jakarta",
+        "webcast_language": "en",
+        "categoryType": str(category_id),
+        "device_id": DEVICE_ID,
+        "X-Bogus": "1",
+    }
 
-    Returns the handler so the caller can remove the listener afterwards.
-    """
 
-    def on_response(response):
-        if ITEM_LIST_MARKER not in response.url:
-            return
+def fetch_page(category_id: int, delay: float, attempts: int = 3) -> list[dict]:
+    """Fetch one batch of up to PAGE_SIZE items, retrying transient failures."""
+    last_error: Exception | None = None
+    payload: dict = {}
+    for attempt in range(attempts):
         try:
-            sink.append((response.url, response.json()))
-        except Exception:
-            pass  # a gated or empty response is simply skipped
-
-    page.on("response", on_response)
-    return on_response
-
-
-def current_category(category_type: int) -> str:
-    """Map a category id back to its short name for labelling."""
-    for name, (_, category_id) in CATEGORIES.items():
-        if category_id == category_type:
-            return name
-    return f"cat_{category_type}"
-
-
-def collect_category(page, label: str, chip: str, category_id: int, scrolls: int, delay: float) -> list[TrendingItem]:
-    """Load one explore category and paginate it by scrolling."""
-    captured: list[tuple[str, dict]] = []
-    handler = capture_bodies(page, captured)
-
-    try:
-        page.goto(EXPLORE_URL, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(9000)
-
-        if category_id != CATEGORIES["all"][1]:
-            clicked = page.evaluate(
-                """(target) => {
-                    const chips = [...document.querySelectorAll('div[class*=chip]')];
-                    const chip = chips.find(el => el.innerText.trim() === target);
-                    if (!chip) return false;
-                    chip.click();
-                    return true;
-                }""",
-                chip,
+            response = SESSION.get(
+                EXPLORE_API,
+                params=response_params(category_id),
+                headers=HEADERS,
+                timeout=30,
             )
-            if not clicked:
-                print(f"  chip not found: {chip}", flush=True)
-                return []
-            page.wait_for_timeout(7000)
+            response.raise_for_status()
+            payload = response.json()
+            break
+        except (RequestException, ValueError) as exc:
+            last_error = exc
+            if attempt < attempts - 1:
+                time.sleep(delay * (attempt + 1))
+    else:
+        raise RuntimeError(f"request failed after {attempts} attempts: {last_error}")
 
-        for _ in range(scrolls):
-            try:
-                page.locator('a[href*="/video/"]').last.scroll_into_view_if_needed(timeout=8000)
-            except Exception:
+    status = payload.get("statusCode", 0)
+    if status != 0:
+        message = payload.get("status_msg") or "unknown error"
+        raise RuntimeError(f"API status {status}: {message}")
+    return payload.get("itemList") or []
+
+
+def collect_category(label: str, category_id: int, pages: int, delay: float) -> list[TrendingItem]:
+    """Request several batches for one category and keep unique items."""
+    items: list[TrendingItem] = []
+    seen: set[str] = set()
+    dry_pages = 0
+
+    for page in range(1, pages + 1):
+        raw = fetch_page(category_id, delay)
+        fresh = 0
+        for entry in raw:
+            parsed = parse_item(entry, label)
+            if parsed and parsed.video_id not in seen:
+                seen.add(parsed.video_id)
+                items.append(parsed)
+                fresh += 1
+        print(f"  page {page}: {len(raw)} items, {fresh} new", flush=True)
+        if fresh == 0:
+            dry_pages += 1
+            if dry_pages >= 2:
                 break
-            page.wait_for_timeout(int(delay * 1000))
+        else:
+            dry_pages = 0
+        if page < pages:
+            time.sleep(delay)
 
-        items: list[TrendingItem] = []
-        seen: set[str] = set()
-        for url, payload in captured:
-            query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-            category_type = int(query.get("categoryType", ["0"])[0])
-            if current_category(category_type) != label:
-                continue
-            for raw in payload.get("itemList") or []:
-                parsed = parse_item(raw, label)
-                if parsed and parsed.video_id not in seen:
-                    seen.add(parsed.video_id)
-                    items.append(parsed)
-        return items
-    finally:
-        page.remove_listener("response", handler)
+    return items
 
 
 def dedupe_items(items: list[TrendingItem]) -> list[TrendingItem]:
@@ -215,21 +248,23 @@ def dedupe_items(items: list[TrendingItem]) -> list[TrendingItem]:
         unique.append(item)
     return unique
 
-def selected_categories(spec: str) -> list[tuple[str, tuple[str, int]]]:
-    """Resolve the --categories spec to validated (key, (chip, id)) pairs.
 
-    'all' means every real category, excluding the pseudo-category 'all'
-    itself (id 120) so the whole feed is not collected once per category.
+def selected_categories(spec: str) -> list[tuple[str, int]]:
+    """Resolve the --categories spec to validated (key, category id) pairs.
+
+    'all' means every real category, excluding the mixed 'all' feed (id 120)
+    so the whole feed is not collected once per category.
     """
     if spec == "all":
         return [(key, value) for key, value in CATEGORIES.items() if key != "all"]
-    selected: list[tuple[str, tuple[str, int]]] = []
+    selected: list[tuple[str, int]] = []
     for name in spec.split(","):
         key = name.strip().lower().replace(" ", "_")
         if key not in CATEGORIES:
             raise SystemExit(f"unknown category: {name}")
         selected.append((key, CATEGORIES[key]))
     return selected
+
 
 def summarize(items: list[TrendingItem], top_n: int = 20) -> dict:
     """Build the marketing-facing summary: hashtags, sounds, creators, leaders."""
@@ -269,43 +304,38 @@ def main() -> None:
         default="all",
         help="Comma separated category names, or 'all' for every category",
     )
-    parser.add_argument("--scrolls", type=int, default=8, help="Pagination scrolls per category")
+    parser.add_argument(
+        "--pages",
+        type=int,
+        default=4,
+        help=f"API batches per category (up to {PAGE_SIZE} items each, max {MAX_PAGES})",
+    )
     parser.add_argument("--out", default="data/trending.json", help="Output JSON path")
     parser.add_argument(
         "--delay",
         type=float,
         default=float(os.environ.get("TT_DELAY", "2.5")),
-        help="Seconds between scroll steps",
+        help="Seconds between API requests",
     )
-    parser.add_argument("--headless", action="store_true", help="Run the browser headless")
     args = parser.parse_args()
 
     if args.delay < 2.5:
         parser.error("--delay must be at least 2.5 seconds")
+    if not 1 <= args.pages <= MAX_PAGES:
+        parser.error(f"--pages must be between 1 and {MAX_PAGES}")
 
     selected = selected_categories(args.categories)
-
     all_items: list[TrendingItem] = []
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=args.headless)
-        context = browser.new_context(
-            user_agent=USER_AGENT,
-            locale=os.environ.get("TT_LOCALE", "en-US"),
-            timezone_id="Asia/Jakarta",
-        )
-        page = context.new_page()
 
-        for name, (chip, category_id) in selected:
-            print(f"collecting {name} ({category_id})", flush=True)
-            try:
-                items = collect_category(page, name, chip, category_id, args.scrolls, args.delay)
-            except Exception as exc:
-                print(f"  failed: {type(exc).__name__}: {exc}", flush=True)
-                continue
-            print(f"  {len(items)} items", flush=True)
-            all_items.extend(items)
-
-        browser.close()
+    for name, category_id in selected:
+        print(f"collecting {name} ({category_id})", flush=True)
+        try:
+            items = collect_category(name, category_id, args.pages, args.delay)
+        except Exception as exc:
+            print(f"  failed: {type(exc).__name__}: {exc}", flush=True)
+            continue
+        print(f"  {len(items)} unique items", flush=True)
+        all_items.extend(items)
 
     all_items = dedupe_items(all_items)
 

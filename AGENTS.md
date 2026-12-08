@@ -6,7 +6,7 @@ API, no account, and no third-party service in the path.
 | Collector | Answers | Method | Verified |
 |---|---|---|---|
 | `profiles.py` | Who is this creator, and what is their engagement? | yt-dlp for per-video metrics + rendered profile page for follower counters | 2026-12-08 |
-| `discovery.py` | What content is trending right now in category X? | Playwright against `/explore`, capturing `item_list` payloads | 2026-12-08 |
+| `discovery.py` | What content is trending right now in category X? | Direct HTTPS to `/api/explore/item_list/`, 30 items per request, fixed `device_id` | 2026-12-08 |
 
 ## Verified dead - do not waste time on it
 
@@ -23,7 +23,7 @@ Tested live on 2026-12-08 from an Indonesian residential IP:
 
 ## Verified working
 
-- `tiktok.com/api/explore/item_list/` - full item payload, 21 categories, region-aware
+- `tiktok.com/api/explore/item_list/` - direct HTTPS, no browser; full item payload, 21 categories, region-aware. `count` above 30 returns `statusCode 10201`; repeating the request with the same fixed `device_id` and `X-Bogus=1` returns fresh batches.
 - `tiktok.com/@<user>` through yt-dlp - per-video views, likes, comments, shares, duration, timestamp, caption
 - Rendered profile header - follower count, total likes, nickname, bio (survives the grid CAPTCHA)
 
@@ -41,12 +41,13 @@ python3 -m venv .venv
 # Creator engagement report (CSV + raw JSON)
 .venv/bin/python profiles.py --users data/creators.txt --limit 30 --out data/creators.csv
 
-# Discovery sweep: 'all' runs the 20 specific categories (the mixed All
-# feed is excluded); results are deduplicated by video_id
-.venv/bin/python discovery.py --categories all --scrolls 8 --out data/trending.json
+# Discovery sweep: pure HTTP, no browser. 'all' runs the 20 specific
+# categories (the mixed All feed is excluded); results are deduplicated by
+# video_id. --pages 4 means up to 4 x 30 items per category.
+.venv/bin/python discovery.py --categories all --pages 4 --out data/trending.json
 
 # Single category, faster
-.venv/bin/python discovery.py --categories beauty_care,food --scrolls 6 --out data/trending.json
+.venv/bin/python discovery.py --categories beauty_care,food --pages 4 --out data/trending.json
 ```
 
 ## Conventions
@@ -54,9 +55,9 @@ python3 -m venv .venv
 Raw JSON is the source of truth; CSV is derived from it. A failed transform never
 loses the scrape.
 
-Feed region is decided by the network/IP, not by any setting: `timezone_id`
-and `TT_LOCALE` only change displayed times and labels, never which feed
-you get.
+Discovery has no browser and no locale setting: the feed region comes from
+the network/IP. In `profiles.py`, `timezone_id` and `TT_LOCALE` only change
+displayed times and labels, never which feed you get.
 
 Engagement rate is interactions over sampled views, never per-follower.
 
@@ -82,8 +83,8 @@ posts_per_week = (N - 1) / span_days * 7
 | Package | Why |
 |---|---|
 | `yt-dlp` | Profile feed extraction; zero dependencies of its own |
-| `playwright` | Real browser for the `/explore` feed |
-| `curl_cffi` | TLS impersonation for yt-dlp's TikTok extractor |
+| `playwright` | Rendered profile header counters; discovery is HTTP-only |
+| `curl_cffi` | Direct explore API requests and TLS impersonation for yt-dlp |
 
 ## Config
 
@@ -92,7 +93,7 @@ No secrets required.
 | Variable | Default | Purpose |
 |---|---|---|
 | `TT_DELAY` | `2.5` | Seconds between requests; applies to both collectors, `--delay` below 2.5 is rejected |
-| `TT_LOCALE` | `en-US` | Browser locale; applies to both collectors, display only |
+| `TT_LOCALE` | `en-US` | `profiles.py` browser locale; display only |
 
 ## Error Handling
 
@@ -107,6 +108,7 @@ prints and continues to the next one.
 |---|---|---|
 | `followers=0` in the CSV | Profile header did not render in time | Raise `--delay`; the header needs ~5s after DOM ready |
 | `No working app info is available` | yt-dlp's TikTok app-info pool exhausted | Update yt-dlp; it ships new app-info values |
-| `0 items` from discovery | `/explore` gated for this network | Change IP, or wait out the block |
-| `chip not found` | Category label changed | Read labels from `webapp.explore.categoryList` in the page blob |
+| `request failed after 3 attempts` from discovery | Transient TLS or network failure | Raise `--delay`, rerun; a new run uses a new device id |
+| `API status 100001` | Feed rejected the request parameters | Rerun; if it persists, the endpoint changed |
+| `0 items` from discovery | API returned an error or the network is blocked | Raise `--delay`, change IP, or wait out the block |
 | Empty `hashtags` | yt-dlp flat extraction omits tags | Tags are parsed from the caption instead |
