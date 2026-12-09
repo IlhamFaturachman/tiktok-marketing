@@ -48,7 +48,10 @@ password (`postgresql://user:pass@host:5432/db?sslmode=require`).
 # Create tables (idempotent; rerunnable)
 ./scripts/bootstrap_db.sh
 
-# Full daily pipeline: discovery -> verify -> history -> report -> loader
+# Full daily pipeline: discovery -> creator profiles (manual seed list plus
+#   the top 20 trending-video authors, up to 100 posts/creator with a 150-post
+#   hard ceiling; carousel/image posts come from creator profiles, not a
+#   photo trending feed) -> verify -> history -> report -> loader
 ./scripts/run_daily.sh
 
 # Loader only, from existing pipeline outputs

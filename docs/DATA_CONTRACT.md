@@ -59,7 +59,10 @@ PK: `(snapshot_id, video_id)`.
 
 ### `creators`
 
-One row per creator, per profiles run (latest run wins).
+One row per creator, per profiles run (latest run wins). The creator set is the
+manual `data/creators.txt` seed list merged (deduplicated) with the top 20
+trending-video authors from the same snapshot's discovery JSON when the daily
+pipeline passes `--include-trending data/trending.json --max-discovered 20`.
 
 | Column | Type | Notes |
 |---|---|---|
@@ -82,7 +85,11 @@ One row per creator, per profiles run (latest run wins).
 
 ### `creator_posts`
 
-One row per sampled post.
+One row per sampled post. Sampling is bounded: up to 100 posts per creator
+(`--limit 100`), with a 150-post hard ceiling enforced by `MAX_PAGES` — full
+post history is not collected. Carousel/image rows come from the creators'
+own profile timelines (the creator API covers every post type); there is no
+native photo/carousel trending feed.
 
 | Column | Type | Notes |
 |---|---|---|

@@ -1,5 +1,7 @@
 # One public TikTok username per line (no @). Lines starting with # are ignored.
 # Copy this file to data/creators.txt and replace the example with the
-# creators you actually track. The daily pipeline refreshes every listed
-# creator and keeps all post types (video, carousel, image).
+# creators you actually track. This manual seed list is authoritative: the
+# daily pipeline refreshes every listed creator and keeps all post types
+# (video, carousel, image), and additionally adds the top 20 trending-video
+# authors for that day (deduplicated against this list).
 tiktok

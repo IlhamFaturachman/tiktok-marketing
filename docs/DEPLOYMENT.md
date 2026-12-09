@@ -67,8 +67,12 @@ docker compose --profile tools run --rm pipeline
 
 This runs `scripts/run_daily.sh` (discovery → creator profiles → verification →
 history snapshot → XLSX report → Postgres load) with `./data` mounted at
-`/app/data`, so all outputs appear in the host `data/` directory. Run it again
-any time to refresh, e.g. from cron:
+`/app/data`, so all outputs appear in the host `data/` directory. The profiles
+step samples up to 100 posts per creator (a 150-post hard ceiling via
+`MAX_PAGES`; full history is not collected) and merges the manual
+`data/creators.txt` seed list with the day's top 20 trending-video authors —
+carousel/image posts come from those creators' profiles, not from a native
+photo/carousel trending feed. Run it again any time to refresh, e.g. from cron:
 
 ```
 0 6 * * * cd /path/to/tiktok-marketing && docker compose --profile tools run --rm pipeline

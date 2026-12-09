@@ -55,8 +55,11 @@ Runtime deps: `yt-dlp`, `curl_cffi`, `openpyxl`, `psycopg[binary,pool]`,
 # Creator engagement report: one CSV row per post plus a per-creator summary.
 # Writes data/creators_posts.csv (one row per post, all post types) alongside
 # the summary CSV and raw JSON. Follower counts come from the API's
-# authorStats.followerCount.
-.venv/bin/python -m tiktok_marketing.profiles --users data/creators.txt --limit 30 --out data/creators.csv
+# authorStats.followerCount. The daily pipeline also passes
+# --include-trending data/trending.json --max-discovered 20 to add the top 20
+# trending-video authors to the manual list. Carousel/image coverage comes
+# from those creators' profiles, not from a photo/carousel trending feed.
+.venv/bin/python -m tiktok_marketing.profiles --users data/creators.txt --limit 100 --out data/creators.csv
 
 # History snapshot: diff the current sweep against yesterday's stored counts,
 # rotate the snapshot, and write data/history/latest_diff.json.
@@ -125,10 +128,16 @@ Connection settings come from `.env` (`DATABASE_URL`, `TEST_DATABASE_URL`,
 
 `scripts/run_daily.sh` runs the full pipeline: sources `.env` if present,
 `mkdir -p data/history data/logs data/reports`, the discovery sweep, creator
-profiles, verification, the history snapshot, the report, and the Postgres
-loader, then echoes every output path. On failure it appends a timestamped line
-to `data/logs/errors.log` and POSTs `{"text": "..."}` to `ALERT_WEBHOOK_URL`
-when set (best effort).
+profiles (the manual `data/creators.txt` list expanded daily with the top 20
+trending-video authors via `--include-trending data/trending.json
+--max-discovered 20`), verification, the history snapshot, the report, and the
+Postgres loader, then echoes every output path. On failure it appends a
+timestamped line to `data/logs/errors.log` and POSTs `{"text": "..."}` to
+`ALERT_WEBHOOK_URL` when set (best effort).
+
+Profile sampling: `--limit 100` (default) keeps up to 100 posts per creator,
+and `MAX_PAGES` enforces a 150-post hard ceiling per creator — full post
+history is NOT collected by default.
 
 ```bash
 ./scripts/run_daily.sh

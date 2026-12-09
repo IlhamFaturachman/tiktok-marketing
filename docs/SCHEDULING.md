@@ -1,7 +1,10 @@
 # Scheduling the daily pipeline
 
 `scripts/run_daily.sh` runs the whole pipeline: discovery -> creator profiles
--> verification -> history snapshot -> XLSX report -> Postgres load. Pick
+(manual `data/creators.txt` seed expanded daily with the top 20 trending-video
+authors via `--include-trending data/trending.json --max-discovered 20`, up to
+100 posts per creator with a 150-post hard ceiling) -> verification ->
+history snapshot -> XLSX report -> Postgres load. Pick
 **one** scheduler below and install only that one — never enable launchd,
 systemd, and cron together, or two collections can run at the same time and
 corrupt `data/` outputs.

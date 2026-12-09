@@ -43,7 +43,11 @@ cp config/creators.example.txt data/creators.txt   # replace with your creators
 .venv/bin/python -m tiktok_marketing.discovery --categories all --pages 4 --out data/trending.json
 
 # Creator engagement: one CSV row per post plus a per-creator summary.
-.venv/bin/python -m tiktok_marketing.profiles --users data/creators.txt --limit 30 --out data/creators.csv
+# The daily pipeline additionally expands the list with the top 20
+# trending-video authors (from data/trending.json, ranked by total views,
+# deduplicated against the manual list); carousel/image coverage comes from
+# those creators' profiles, not from a native photo/carousel trending feed.
+.venv/bin/python -m tiktok_marketing.profiles --users data/creators.txt --limit 100 --out data/creators.csv
 
 # History snapshot: diff today's sweep against yesterday's stored counts.
 .venv/bin/python -m tiktok_marketing.history --snapshot data/trending.json
@@ -116,7 +120,12 @@ notes, [docs/SCHEDULING.md](docs/SCHEDULING.md) for cron/systemd/launchd, and
 
 Runs discovery → creator profiles → verification → history snapshot → report →
 Postgres loader, sources `.env` first, logs failures to `data/logs/errors.log`,
-and alerts `ALERT_WEBHOOK_URL` when set.
+and alerts `ALERT_WEBHOOK_URL` when set. The profiles step merges the manual
+`data/creators.txt` seed list with the top 20 trending-video authors from that
+day's `data/trending.json` (ranked by total views, deduplicated) using
+`--include-trending data/trending.json --max-discovered 20`, and samples up to
+100 posts per creator. Carousel/image posts enter the data through those
+creators' profiles — there is no native photo/carousel trending feed.
 
 ## Outputs
 

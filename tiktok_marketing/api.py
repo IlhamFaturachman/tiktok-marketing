@@ -80,8 +80,8 @@ COVERAGE = {
             "reposts field is null"
         ),
         (
-            "explore/trending data covers video posts only; carousel and image "
-            "posts come from creator profiles"
+            "trending feed is video-only; carousel and image posts come from "
+            "tracked and trending-derived creator profiles, not a native photo feed"
         ),
         "data is a sample of trending and sampled creator activity, not a census",
     ],

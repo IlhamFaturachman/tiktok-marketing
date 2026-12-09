@@ -58,7 +58,9 @@ fi
 
 "$PY" -m tiktok_marketing.profiles \
   --users data/creators.txt \
-  --limit 30 \
+  --include-trending data/trending.json \
+  --max-discovered 20 \
+  --limit 100 \
   --out data/creators.csv
 
 "$PY" -m tiktok_marketing.report \

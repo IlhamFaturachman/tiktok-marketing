@@ -41,7 +41,7 @@ discover:
 	$(PY) -m tiktok_marketing.discovery --categories all --pages 4 --out data/trending.json
 
 profiles:
-	$(PY) -m tiktok_marketing.profiles --users data/creators.txt --limit 30 --out data/creators.csv
+	$(PY) -m tiktok_marketing.profiles --users data/creators.txt --limit 100 --out data/creators.csv
 
 verify:
 	$(PY) -m tiktok_marketing.verify --input data/trending.json --sample 10 --top 5
