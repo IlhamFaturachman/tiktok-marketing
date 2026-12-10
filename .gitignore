@@ -9,3 +9,6 @@ __pycache__/
 build/
 dist/
 .pgdata/
+
+# Session exports / dumps kept locally, never committed.
+/omp-session-*.html
