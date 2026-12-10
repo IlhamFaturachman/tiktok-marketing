@@ -360,3 +360,61 @@ def test_verify_accepts_the_floor(monkeypatch):
 
     monkeypatch.setattr(sys, "argv", ["verify", "--delay", "2.5"])
     assert verify.parse_args().delay == 2.5
+
+
+# --- api: paging stability, NULL ordering, docs auth -------------------------
+
+
+def test_sort_expressions_are_stable_and_null_sorted():
+    from tiktok_marketing.api import _CREATOR_SORTS, _POST_SORTS, _TRENDING_SORTS
+
+    for sorts, tie_breaker in (
+        (_TRENDING_SORTS, "video_id"),
+        (_CREATOR_SORTS, "username"),
+        (_POST_SORTS, "post_id"),
+    ):
+        for key, expression in sorts.items():
+            assert "NULLS LAST" in expression, key
+            assert expression.endswith(tie_breaker), key
+
+
+def test_trending_paging_does_not_repeat_rows(small_dataset, monkeypatch):
+    monkeypatch.delenv("API_KEY", raising=False)
+    with TestClient(create_app(TEST_DATABASE_URL)) as client:
+        first = client.get("/trending?limit=2&offset=0").json()["items"]
+        second = client.get("/trending?limit=2&offset=2").json()["items"]
+
+    first_ids = [item["video_id"] for item in first]
+    second_ids = [item["video_id"] for item in second]
+    assert set(first_ids).isdisjoint(second_ids)
+
+
+def test_docs_routes_disabled_when_auth_enabled(small_dataset, monkeypatch):
+    monkeypatch.delenv("API_KEY", raising=False)
+    with TestClient(create_app(TEST_DATABASE_URL, api_key="secret")) as client:
+        assert client.get("/docs").status_code == 404
+        assert client.get("/openapi.json").status_code == 404
+        assert client.get("/redoc").status_code == 404
+        assert client.get("/health").status_code == 200
+
+
+def test_docs_routes_available_without_auth(small_dataset, monkeypatch):
+    monkeypatch.delenv("API_KEY", raising=False)
+    with TestClient(create_app(TEST_DATABASE_URL)) as client:
+        assert client.get("/openapi.json").status_code == 200
+
+
+def test_overview_author_index_exists(db_conn):
+    rows = db_conn.execute(
+        "SELECT indexname FROM pg_indexes "
+        "WHERE tablename = 'trending_items' AND indexname = 'trending_items_snapshot_author_idx'"
+    ).fetchall()
+    assert rows
+
+
+def test_sort_index_uses_nulls_last(db_conn):
+    row = db_conn.execute(
+        "SELECT indexdef FROM pg_indexes "
+        "WHERE indexname = 'creator_posts_views_idx'"
+    ).fetchone()
+    assert "NULLS LAST" in row["indexdef"]

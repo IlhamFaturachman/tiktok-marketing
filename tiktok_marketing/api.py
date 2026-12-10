@@ -23,32 +23,40 @@ from psycopg_pool import ConnectionPool, PoolTimeout
 
 from .db import create_pool, get_database_url
 from .models import (
+    CategoryStat,
+    CoverageResponse,
     CreatorsResponse,
     HealthResponse,
+    Opportunity,
     OverviewResponse,
     PostsResponse,
+    SnapshotInfo,
+    TrendingItem,
     TrendingResponse,
 )
 
 # Sort keys -> ORDER BY expressions appended to parameterized SQL verbatim.
+# Each expression ends in a unique tie-breaker so LIMIT/OFFSET paging cannot
+# duplicate or skip rows, and sorts NULLS LAST because _metric/_rate render a
+# NULL as 0 — otherwise page one would lead with rows displaying 0.
 _TRENDING_SORTS = {
-    "views": "play_count DESC",
-    "engagement": "total_engagement DESC",
-    "save_rate": "save_rate DESC",
-    "share_rate": "share_rate DESC",
-    "reach": "reach_ratio DESC",
+    "views": "play_count DESC NULLS LAST, video_id",
+    "engagement": "total_engagement DESC NULLS LAST, video_id",
+    "save_rate": "save_rate DESC NULLS LAST, video_id",
+    "share_rate": "share_rate DESC NULLS LAST, video_id",
+    "reach": "reach_ratio DESC NULLS LAST, video_id",
 }
 _CREATOR_SORTS = {
-    "followers": "followers DESC",
-    "engagement_rate": "engagement_rate DESC",
-    "avg_views": "avg_views DESC",
+    "followers": "followers DESC NULLS LAST, username",
+    "engagement_rate": "engagement_rate DESC NULLS LAST, username",
+    "avg_views": "avg_views DESC NULLS LAST, username",
 }
 _POST_SORTS = {
-    "views": "views DESC",
-    "engagement": "total_engagement DESC",
-    "save_rate": "save_rate DESC",
-    "share_rate": "share_rate DESC",
-    "reach": "reach_ratio DESC",
+    "views": "views DESC NULLS LAST, post_id",
+    "engagement": "total_engagement DESC NULLS LAST, post_id",
+    "save_rate": "save_rate DESC NULLS LAST, post_id",
+    "share_rate": "share_rate DESC NULLS LAST, post_id",
+    "reach": "reach_ratio DESC NULLS LAST, post_id",
 }
 
 # Snapshot scoping: every snapshot-dependent route reads the latest one.
@@ -184,21 +192,6 @@ def _rate(value: Any) -> float:
     if value is None:
         return 0.0
     return float(value)
-
-
-def _interval_days(value: Any) -> int | None:
-    """Convert an AGE() interval (or None) to total days."""
-    if value is None:
-        return None
-    days = getattr(value, "days", None)
-    if days is None:
-        try:
-            return int(value)
-        except (TypeError, ValueError):
-            return None
-    seconds = getattr(value, "seconds", 0) or 0
-    microseconds = getattr(value, "microseconds", 0) or 0
-    return days + (1 if (seconds or microseconds) else 0)
 
 
 def _rows(pool: ConnectionPool, sql: str, params: Iterable[Any] = ()) -> list[dict]:
@@ -341,10 +334,18 @@ def create_app(dsn: str | None = None, api_key: str | None = None) -> FastAPI:
         finally:
             pool.close()
 
+    # FastAPI's /docs, /redoc and /openapi.json are added without a dependency,
+    # so leaving them on would contradict the "every route except /health needs
+    # a bearer token" contract. They are dev conveniences, so disable them
+    # exactly when auth is enabled.
+    docs_kwargs: dict[str, Any] = (
+        {"docs_url": None, "redoc_url": None, "openapi_url": None} if api_key else {}
+    )
     app = FastAPI(
         title="TikTok Marketing Intelligence",
         version="0.2.0",
         lifespan=lifespan,
+        **docs_kwargs,
     )
 
     origins_env = os.environ.get("CORS_ORIGINS", "").strip()
@@ -488,7 +489,8 @@ def create_app(dsn: str | None = None, api_key: str | None = None) -> FastAPI:
         }
 
 
-    @app.get("/categories", dependencies=[Depends(require_api_key)])
+    @app.get("/categories", response_model=list[CategoryStat],
+             dependencies=[Depends(require_api_key)])
     def categories(request: Request):
         pool = request.app.state.pool
         rows = _rows(
@@ -537,8 +539,17 @@ def create_app(dsn: str | None = None, api_key: str | None = None) -> FastAPI:
     ):
         pool = request.app.state.pool
         order_by = _TRENDING_SORTS.get(sort, _TRENDING_SORTS["views"])
-        where = f"WHERE snapshot_id = {_LATEST_SNAPSHOT_SQL}"
-        params: list[Any] = []
+        # Resolve the snapshot once: a second query could observe a different
+        # snapshot and label these rows with the wrong id.
+        latest = _row(
+            pool,
+            "SELECT snapshot_id AS sid FROM snapshots "
+            "ORDER BY collected_at DESC, loaded_at DESC LIMIT 1",
+        )
+        if latest is None:
+            return {"snapshot": None, "count": 0, "items": []}
+        where = "WHERE snapshot_id = %s"
+        params: list[Any] = [latest["sid"]]
         if category:
             params.append(category)
             where += " AND category = %s"
@@ -555,19 +566,15 @@ def create_app(dsn: str | None = None, api_key: str | None = None) -> FastAPI:
         sql += " OFFSET %s"
         rows = _rows(pool, sql, params)
         items = [_trending_row(row) for row in rows]
-        latest = _row(
-            pool,
-            "SELECT snapshot_id AS sid FROM snapshots "
-            "ORDER BY collected_at DESC, loaded_at DESC LIMIT 1",
-        )
         return {
-            "snapshot": latest["sid"] if latest else None,
+            "snapshot": latest["sid"],
             "count": len(items),
             "items": items,
         }
 
 
-    @app.get("/trending/{video_id}", dependencies=[Depends(require_api_key)])
+    @app.get("/trending/{video_id}", response_model=TrendingItem,
+             dependencies=[Depends(require_api_key)])
     def trending_detail(request: Request, video_id: str):
         pool = request.app.state.pool
         row = _row(
@@ -610,7 +617,8 @@ def create_app(dsn: str | None = None, api_key: str | None = None) -> FastAPI:
         return {"count": len(rows), "items": [_creator_summary(row) for row in rows]}
 
 
-    @app.get("/creators/{username}", dependencies=[Depends(require_api_key)])
+    @app.get("/creators/{username}", response_model=CreatorSummary,
+             dependencies=[Depends(require_api_key)])
     def creator_detail(request: Request, username: str):
         pool = request.app.state.pool
         row = _row(pool, "SELECT * FROM creators WHERE username = %s", (username,))
@@ -705,7 +713,8 @@ def create_app(dsn: str | None = None, api_key: str | None = None) -> FastAPI:
         }
 
 
-    @app.get("/snapshots", dependencies=[Depends(require_api_key)])
+    @app.get("/snapshots", response_model=list[SnapshotInfo],
+             dependencies=[Depends(require_api_key)])
     def snapshots(request: Request, limit: int = Query(default=20)):
         pool = request.app.state.pool
         rows = _rows(
@@ -758,7 +767,7 @@ def create_app(dsn: str | None = None, api_key: str | None = None) -> FastAPI:
         }
 
 
-    @app.get("/opportunities", response_model=None,
+    @app.get("/opportunities", response_model=list[Opportunity],
              dependencies=[Depends(require_api_key)])
     def opportunities(request: Request, limit: int = Query(default=5)):
         pool = request.app.state.pool
@@ -867,7 +876,7 @@ def create_app(dsn: str | None = None, api_key: str | None = None) -> FastAPI:
         return opportunities
 
 
-    @app.get("/coverage", response_model=None,
+    @app.get("/coverage", response_model=CoverageResponse,
              dependencies=[Depends(require_api_key)])
     def coverage():
         return COVERAGE

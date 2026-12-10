@@ -43,10 +43,17 @@ CREATE TABLE IF NOT EXISTS trending_items (
 
 CREATE INDEX IF NOT EXISTS trending_items_snapshot_category_idx
     ON trending_items (snapshot_id, category);
-CREATE INDEX IF NOT EXISTS trending_items_snapshot_play_count_idx
-    ON trending_items (snapshot_id, play_count DESC);
+-- Sort indexes must spell out NULLS LAST and the tie-breaker, or the API's
+-- ORDER BY ... NULLS LAST, <id> cannot use them for an index scan. Recreate
+-- them so an older definition is upgraded in place.
+DROP INDEX IF EXISTS trending_items_snapshot_play_count_idx;
+CREATE INDEX trending_items_snapshot_play_count_idx
+    ON trending_items (snapshot_id, play_count DESC NULLS LAST, video_id);
 CREATE INDEX IF NOT EXISTS trending_items_author_username_idx
     ON trending_items (author_username);
+-- /overview counts DISTINCT authors per snapshot; this column order matches.
+CREATE INDEX IF NOT EXISTS trending_items_snapshot_author_idx
+    ON trending_items (snapshot_id, author_username);
 CREATE INDEX IF NOT EXISTS trending_items_video_id_idx
     ON trending_items (video_id);
 
@@ -75,8 +82,9 @@ CREATE TABLE IF NOT EXISTS creators (
     loaded_at          timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE INDEX IF NOT EXISTS creators_followers_idx
-    ON creators (followers DESC);
+DROP INDEX IF EXISTS creators_followers_idx;
+CREATE INDEX creators_followers_idx
+    ON creators (followers DESC NULLS LAST, username);
 
 CREATE TABLE IF NOT EXISTS creator_posts (
     platform         text,
@@ -106,10 +114,12 @@ CREATE TABLE IF NOT EXISTS creator_posts (
     loaded_at        timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE INDEX IF NOT EXISTS creator_posts_username_views_idx
-    ON creator_posts (username, views DESC);
-CREATE INDEX IF NOT EXISTS creator_posts_views_idx
-    ON creator_posts (views DESC);
+DROP INDEX IF EXISTS creator_posts_username_views_idx;
+CREATE INDEX creator_posts_username_views_idx
+    ON creator_posts (username, views DESC NULLS LAST, post_id);
+DROP INDEX IF EXISTS creator_posts_views_idx;
+CREATE INDEX creator_posts_views_idx
+    ON creator_posts (views DESC NULLS LAST, post_id);
 CREATE INDEX IF NOT EXISTS creator_posts_post_type_idx
     ON creator_posts (post_type);
 

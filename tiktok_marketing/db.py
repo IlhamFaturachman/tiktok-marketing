@@ -50,13 +50,20 @@ def get_database_url(dsn: str | None = None) -> str:
 
 
 def create_pool(dsn: str | None = None, **kwargs) -> ConnectionPool:
-    """Open a connection pool with dict rows."""
+    """Open a connection pool with dict rows.
+
+    Every keyword argument is forwarded to ``ConnectionPool`` (min_size,
+    max_size, timeout, open, ...); ``kwargs`` carries per-connection options
+    and is merged with ``row_factory`` instead of replacing it.
+    """
+    connection_kwargs = {"row_factory": dict_row, **kwargs.pop("kwargs", {})}
+    kwargs.setdefault("min_size", 1)
+    kwargs.setdefault("max_size", 10)
+    kwargs.setdefault("open", True)
     return ConnectionPool(
         get_database_url(dsn),
-        min_size=kwargs.pop("min_size", 1),
-        max_size=kwargs.pop("max_size", 10),
-        kwargs={"row_factory": dict_row, **kwargs.pop("kwargs", {})},
-        open=True,
+        kwargs=connection_kwargs,
+        **kwargs,
     )
 
 

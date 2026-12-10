@@ -60,8 +60,10 @@ class OverviewResponse(BaseModel):
     category_count: int
     creator_count: int
     post_types: dict[str, int]
-    top_hashtags: list[dict[str, Any]]
-    top_sounds: list[dict[str, Any]]
+    # The collector emits [{value, count}] but a hand-built snapshot may carry
+    # bare strings, so validate the container only.
+    top_hashtags: list[Any]
+    top_sounds: list[Any]
     verification: dict[str, Any] | None
 
 
