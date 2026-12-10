@@ -26,6 +26,7 @@ from .models import (
     CategoryStat,
     CoverageResponse,
     CreatorsResponse,
+    CreatorSummary,
     HealthResponse,
     Opportunity,
     OverviewResponse,
