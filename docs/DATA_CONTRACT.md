@@ -174,6 +174,26 @@ Let `views = play_count` (sampled), `interactions = likes + comments + shares
 Division-by-zero is guarded upstream: any metric with `views = 0` or
 `followers = 0` stores `0`.
 
+## Indexes
+
+`db/schema.sql` creates these indexes; they exist to serve the API's real query
+patterns, so dropping one silently turns a fast endpoint into a table scan.
+
+| Table | Index | Serves |
+|---|---|---|
+| `trending_items` | `(snapshot_id, category)` | `/categories`, category filters |
+| `trending_items` | `(snapshot_id, play_count DESC)` | `/trending` default sort |
+| `trending_items` | `(video_id)` | lookups by video id |
+| `trending_items` | `(author_username)` | author filters |
+| `creator_posts` | `(username, views DESC)` | `/creators/{username}/posts`, `/posts?username=` |
+| `creator_posts` | `(views DESC)` | `/posts` default sort with no username filter |
+| `creator_posts` | `(post_type)` | post-type filters |
+| `creators` | `(followers DESC)` | `/creators` default sort |
+| `diffs` | `(current_collected_at DESC)` | newest diff lookup |
+
+The primary keys (`snapshots`, `trending_items`, `creator_posts`,
+`verification_runs.generated_at`) are indexed implicitly.
+
 ## Nullable reposts
 
 `repost_count` / `reposts` exist as columns so consumers never see a missing

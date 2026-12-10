@@ -185,6 +185,61 @@ def test_schema_path_honours_env_override(tmp_path, monkeypatch):
     assert schema_path() == custom
 
 
+def test_schema_path_falls_back_to_working_directory(tmp_path, monkeypatch):
+    """A wheel install has no db/ next to the package; cwd is the last resort."""
+    import tiktok_marketing.db as db_module
+
+    fake_pkg = tmp_path / "site-packages" / "tiktok_marketing"
+    fake_pkg.mkdir(parents=True)
+    (fake_pkg / "db.py").write_text("", encoding="utf-8")
+
+    workdir = tmp_path / "app"
+    (workdir / "db").mkdir(parents=True)
+    expected = workdir / "db" / "schema.sql"
+    expected.write_text("-- cwd copy", encoding="utf-8")
+
+    monkeypatch.delenv("TIKTOK_SCHEMA_PATH", raising=False)
+    monkeypatch.setattr(db_module, "__file__", str(fake_pkg / "db.py"))
+    monkeypatch.chdir(workdir)
+
+    assert db_module.schema_path() == expected
+
+
+# --- api: non-ASCII bearer must be 401, never 500 ----------------------------
+
+
+class _FakeRequest:
+    """Minimal stand-in: the auth dependency only reads .headers."""
+
+    def __init__(self, authorization: str):
+        self.headers = {"authorization": authorization}
+
+
+def test_non_ascii_bearer_token_is_rejected_with_401():
+    """compare_digest raises TypeError on non-ASCII str; the token is bytes now.
+
+    httpx refuses to send non-ASCII header values, but a raw socket can: the
+    server decodes header bytes as latin-1, so 'café' can reach the dependency.
+    """
+    from fastapi import HTTPException
+
+    from tiktok_marketing.api import _require_api_key
+
+    check = _require_api_key("secret")
+    with pytest.raises(HTTPException) as excinfo:
+        check(_FakeRequest("Bearer café"))
+
+    assert excinfo.value.status_code == 401
+
+
+def test_non_ascii_api_key_still_authenticates():
+    """A non-ASCII configured token must compare correctly, not crash."""
+    from tiktok_marketing.api import _require_api_key
+
+    check = _require_api_key("clé")  # must not raise
+    check(_FakeRequest("Bearer clé"))
+
+
 # --- api: degraded health, overview fallback, opportunities ranking ----------
 
 
@@ -286,3 +341,22 @@ def test_coverage_reports_shares():
 
     assert body["metrics"]["shares"] is True
     assert body["metrics"]["reposts"] is False
+
+
+def test_verify_rejects_delay_below_floor(monkeypatch, capsys):
+    """AGENTS.md requires >= 2.5s for every collector, verify included."""
+    from tiktok_marketing import verify
+
+    monkeypatch.setattr(sys, "argv", ["verify", "--delay", "0"])
+    with pytest.raises(SystemExit) as excinfo:
+        verify.parse_args()
+
+    assert excinfo.value.code != 0
+    assert "2.5" in capsys.readouterr().err
+
+
+def test_verify_accepts_the_floor(monkeypatch):
+    from tiktok_marketing import verify
+
+    monkeypatch.setattr(sys, "argv", ["verify", "--delay", "2.5"])
+    assert verify.parse_args().delay == 2.5

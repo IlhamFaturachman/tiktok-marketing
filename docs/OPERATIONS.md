@@ -79,6 +79,14 @@ Every day at 07:00, logging to a file, alerting via webhook on failure:
 `run_daily.sh` sources `.env` first, so `DATABASE_URL`, `TT_DELAY`, and
 `ALERT_WEBHOOK_URL` set there apply to the run.
 
+## Rate limit: `--delay` floor
+
+Every collector rejects a `--delay` below **2.5 seconds** (`TT_DELAY` sets the
+default), and `discovery` also sleeps between categories, not only between
+pages of one category. Do not lower it: the floor is the difference between a
+working sweep and a CAPTCHA or an empty feed. A CAPTCHA is terminal for that
+URL — never retry it.
+
 ## Backups
 
 ```bash

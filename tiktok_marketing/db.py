@@ -25,6 +25,10 @@ def schema_path() -> Path:
         candidates.append(Path(override))
     candidates.append(package_dir / "schema.sql")
     candidates.append(package_dir.parent / "db" / "schema.sql")
+    # Installed from a wheel, __file__ lives in site-packages where no db/ dir
+    # exists. The Docker image and a repo checkout both keep db/schema.sql
+    # under the working directory, so try that too.
+    candidates.append(Path.cwd() / "db" / "schema.sql")
     for candidate in candidates:
         if candidate.is_file():
             return candidate

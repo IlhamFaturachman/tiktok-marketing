@@ -9,6 +9,8 @@ import sys
 import time
 from datetime import UTC, datetime
 
+from .config import DEFAULT_DELAY
+
 YTDLP_TIMEOUT = 120
 ABSOLUTE_TOLERANCE = 10
 
@@ -35,9 +37,12 @@ def parse_args():
     parser.add_argument("--sample", type=int, default=10, help="Sample size (top N + N random)")
     parser.add_argument("--top", type=int, default=5, help="Extra top-ranked items to include")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducible sampling")
-    parser.add_argument("--delay", type=float, default=2.5, help="Seconds between yt-dlp checks")
+    parser.add_argument("--delay", type=float, default=DEFAULT_DELAY, help="Seconds between yt-dlp checks")
     parser.add_argument("--threshold", type=float, default=5.0, help="Relative delta tolerance (percent)")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.delay < DEFAULT_DELAY:
+        parser.error(f"--delay must be at least {DEFAULT_DELAY} seconds")
+    return args
 
 
 def load_items(path):

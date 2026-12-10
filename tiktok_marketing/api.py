@@ -312,7 +312,11 @@ def _require_api_key(api_key: str | None):
             return
         auth = request.headers.get("authorization", "")
         supplied = auth[len("Bearer ") :] if auth.startswith("Bearer ") else ""
-        if not supplied or not hmac.compare_digest(supplied, api_key):
+        # Compare bytes: compare_digest rejects non-ASCII str with a TypeError,
+        # which would turn a malformed token into a 500 instead of a 401.
+        if not supplied or not hmac.compare_digest(
+            supplied.encode("utf-8"), api_key.encode("utf-8")
+        ):
             raise HTTPException(
                 status_code=401,
                 detail="Unauthorized: missing or invalid bearer token",
