@@ -28,6 +28,28 @@ is the endpoint the TikTok web app calls.** That is a terms-of-service question,
 not a technical one — it is written up in `docs/COMPLIANCE.md` and stated
 plainly in §8 below.
 
+### Scope: TikTok only — Threads is a different project
+
+This repository collects **TikTok and nothing else**. It has no Threads
+collector, no Threads credentials, and no code path that talks to
+`threads.com` or `threads.net`.
+
+Threads is a **separate repository** in the same workspace,
+`threads-marketing`, and its mechanism is genuinely different:
+
+| | this repo (TikTok) | `threads-marketing` (Threads) |
+|---|---|---|
+| Endpoint | `GET /api/explore/item_list/`, `GET /api/creator/item_list/` | `POST /api/graphql` (Meta internal codename *Barcelona*) |
+| Auth/signature | fixed `device_id` + literal `X-Bogus=1`, no cookies | synthesized `lsd`/`x-fb-lsd` pair, `doc_id` read from the page's Relay preloader |
+| Cursor | ignored on explore; `createTime` on creator | real `end_cursor` from `page_info` |
+| Views available? | yes (`playCount`) | no — not exposed anonymously |
+| Reposts available? | no | yes (`repost_count`) |
+
+So "do you sniff the endpoint that Threads uses?" has a two-part answer: this
+pipeline never touches Threads, and the Threads pipeline does call Threads' own
+GraphQL endpoint directly — see `threads-marketing/docs/HOW_IT_WORKS.md` for
+that one.
+
 ---
 
 ## 2. What "sniffing" actually means here, and what we do instead
@@ -103,8 +125,13 @@ Two independent surfaces, used for different jobs:
   through a locale setting. `region` and `priority_region` are sent as `ID` to
   match, but the server decides from the IP. Any other region silently returns
   a different feed, or blocks. There is no override.
-- Python 3.12+, and the four runtime dependencies (`curl_cffi`, `yt-dlp`,
-  `openpyxl`, `psycopg`).
+- Python 3.12+ and six runtime dependencies, in two groups:
+  - **Collectors only:** `curl_cffi` (HTTP with a Chrome TLS fingerprint),
+    `yt-dlp` (`secUid` bootstrap and the verify re-read), `openpyxl` (XLSX).
+  - **Storage and API:** `psycopg[binary,pool]`, `fastapi`,
+    `uvicorn[standard]`.
+  You can run `discovery` with just `curl_cffi`; nothing in the collector path
+  imports FastAPI or psycopg.
 
 ### Step 1 — discovery: trending per category
 
@@ -304,7 +331,8 @@ integer to integer.
 
 - **Not the official API.** No OAuth, no app review, no sanctioned quota.
 - **Not multi-platform.** TikTok only. Instagram and YouTube need their own
-  collectors and their own access.
+  collectors and their own access. Threads lives in the separate
+  `threads-marketing` repository (see §1).
 - **Not keyword search.** Logged-out search is CAPTCHA-gated or returns an empty
   body; that is a TikTok limit, not a code limit.
 - **Not a census.** It is a sample: 20 categories × ~100 items, plus up to 100
@@ -323,8 +351,11 @@ integer to integer.
    (PII minimization, `data/` never committed, retention).
 2. **TLS impersonation.** `curl_cffi impersonate="chrome"` reproduces Chrome's
    handshake. Same category of exposure as (1).
-3. **No evasion.** There is no proxy rotation and no account. The design
-   deliberately stops at the first CAPTCHA or 429 rather than working around it.
+3. **No evasion.** There is no proxy rotation and no account. A CAPTCHA is never
+   solved and never retried: a non-JSON body (the challenge page) raises on the
+   first response and that category or creator is skipped. Transient *network*
+   errors are still retried up to three times, because those are a different
+   failure and do not indicate a challenge.
    Pacing is a hard floor of 2.5 s, enforced by every collector.
 4. **Fragility.** These endpoints are undocumented and can change without
    notice. The `statusCode 10201` and empty-body responses are the failure
@@ -397,6 +428,14 @@ Gates: `python -m ruff check tiktok_marketing tests` and `python -m pytest`
 **Third-party scraper?** No. Direct HTTPS to `tiktok.com`.
 
 **Official API?** No. The web app's own endpoints.
+
+**Which platform?** TikTok only. Threads is a separate project
+(`threads-marketing`, `POST /api/graphql`); it is not part of this pipeline
+and this pipeline cannot collect it.
+
+**CAPTCHA?** Never solved, and never retried. A non-JSON body raises on the
+first response and that category or creator is skipped; only transient network
+errors get the 3-attempt retry.
 
 **Browser?** Not in the data path. Only `yt-dlp` as a `secUid` bootstrap.
 

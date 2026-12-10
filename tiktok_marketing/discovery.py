@@ -214,7 +214,12 @@ def response_params(category_id: int) -> dict[str, str]:
 
 
 def fetch_page(category_id: int, delay: float, attempts: int = 3) -> list[dict]:
-    """Fetch one batch of up to PAGE_SIZE items, retrying transient failures."""
+    """Fetch one batch of up to PAGE_SIZE items, retrying transient failures.
+
+    A non-JSON body is a challenge or block page. AGENTS.md treats a CAPTCHA as
+    terminal for that URL, so it raises immediately instead of retrying: three
+    requests against an already-challenged endpoint only escalate the block.
+    """
     last_error: Exception | None = None
     payload: dict = {}
     for attempt in range(attempts):
@@ -226,12 +231,18 @@ def fetch_page(category_id: int, delay: float, attempts: int = 3) -> list[dict]:
                 timeout=30,
             )
             response.raise_for_status()
-            payload = response.json()
-            break
-        except (RequestException, ValueError) as exc:
+        except RequestException as exc:
             last_error = exc
             if attempt < attempts - 1:
                 time.sleep(delay * (attempt + 1))
+            continue
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise RuntimeError(
+                f"non-JSON response, likely a challenge page: {exc}"
+            ) from None
+        break
     else:
         raise RuntimeError(f"request failed after {attempts} attempts: {last_error}")
 

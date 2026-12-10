@@ -235,17 +235,26 @@ def item_list_params(sec_uid: str, cursor_ms: int) -> dict:
     }
 
 def request_page(session: Session, params: dict) -> dict:
-    """GET one item_list page with 3 attempts and exponential backoff."""
+    """GET one item_list page with 3 attempts and exponential backoff.
+
+    A non-JSON body is a challenge or block page, which is terminal for that
+    URL: retrying it would only escalate the block.
+    """
     last_error: Exception | None = None
     for attempt in range(3):
         if attempt:
             time.sleep(2 ** (attempt - 1) * 2)
         try:
             response = session.get(ITEM_LIST_URL, params=params, timeout=30)
-            data = response.json()
-        except Exception as error:  # noqa: BLE001 - network, HTTP, or JSON decode failure
+        except Exception as error:  # noqa: BLE001 - network or HTTP failure
             last_error = error
             continue
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise RuntimeError(
+                f"non-JSON response, likely a challenge page: {exc}"
+            ) from None
         status = data.get("statusCode", 0)
         if status != 0:
             status_msg = data.get("statusMsg") or ""

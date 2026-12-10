@@ -433,3 +433,71 @@ def test_schema_apply_is_a_noop_after_the_first_run(db_conn):
 
     # A rebuild of four indexes takes tens of ms; a catalog no-op is sub-ms.
     assert elapsed < 0.05
+
+
+# --- collectors: a challenge page is terminal, never retried -----------------
+
+
+class _HtmlResponse:
+    """A 200 response whose body is HTML, i.e. a challenge/CAPTCHA page."""
+
+    status_code = 200
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+
+def test_discovery_does_not_retry_a_challenge_page(monkeypatch):
+    calls = []
+
+    class _Session:
+        def get(self, *args, **kwargs):
+            calls.append(1)
+            return _HtmlResponse()
+
+    monkeypatch.setattr(discovery, "SESSION", _Session())
+    monkeypatch.setattr(discovery.time, "sleep", lambda _s: None)
+
+    with pytest.raises(RuntimeError, match="challenge"):
+        discovery.fetch_page(111, 2.5)
+
+    assert len(calls) == 1, "a challenge page must not be requested again"
+
+
+def test_profiles_does_not_retry_a_challenge_page(monkeypatch):
+    calls = []
+
+    class _Session:
+        def get(self, *args, **kwargs):
+            calls.append(1)
+            return _HtmlResponse()
+
+    monkeypatch.setattr(profiles.time, "sleep", lambda _s: None)
+
+    with pytest.raises(RuntimeError, match="challenge"):
+        profiles.request_page(_Session(), {})
+
+    assert len(calls) == 1
+
+
+def test_discovery_still_retries_a_network_error(monkeypatch):
+    """Transient network failures keep the 3-attempt retry; only HTML is terminal."""
+    from curl_cffi.requests.exceptions import RequestException
+
+    calls = []
+
+    class _Session:
+        def get(self, *args, **kwargs):
+            calls.append(1)
+            raise RequestException("connection reset")
+
+    monkeypatch.setattr(discovery, "SESSION", _Session())
+    monkeypatch.setattr(discovery.time, "sleep", lambda _s: None)
+
+    with pytest.raises(RuntimeError, match="after 3 attempts"):
+        discovery.fetch_page(111, 2.5)
+
+    assert len(calls) == 3
