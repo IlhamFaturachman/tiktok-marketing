@@ -415,6 +415,21 @@ def test_overview_author_index_exists(db_conn):
 def test_sort_index_uses_nulls_last(db_conn):
     row = db_conn.execute(
         "SELECT indexdef FROM pg_indexes "
-        "WHERE indexname = 'creator_posts_views_idx'"
+        "WHERE indexname = 'creator_posts_views_v2_idx'"
     ).fetchone()
     assert "NULLS LAST" in row["indexdef"]
+
+
+def test_schema_apply_is_a_noop_after_the_first_run(db_conn):
+    """loader.load_all applies the schema on every run; it must not rebuild."""
+    import time
+
+    from tiktok_marketing.db import apply_schema
+
+    apply_schema(db_conn)
+    started = time.perf_counter()
+    apply_schema(db_conn)
+    elapsed = time.perf_counter() - started
+
+    # A rebuild of four indexes takes tens of ms; a catalog no-op is sub-ms.
+    assert elapsed < 0.05

@@ -181,17 +181,33 @@ patterns, so dropping one silently turns a fast endpoint into a table scan.
 
 | Table | Index | Serves |
 |---|---|---|
-| `trending_items` | `(snapshot_id, category)` | `/categories`, category filters |
-| `trending_items` | `(snapshot_id, play_count DESC)` | `/trending` default sort |
-| `trending_items` | `(video_id)` | lookups by video id |
-| `trending_items` | `(author_username)` | author filters |
-| `creator_posts` | `(username, views DESC)` | `/creators/{username}/posts`, `/posts?username=` |
-| `creator_posts` | `(views DESC)` | `/posts` default sort with no username filter |
-| `creator_posts` | `(post_type)` | post-type filters |
-| `creators` | `(followers DESC)` | `/creators` default sort |
-| `diffs` | `(current_collected_at DESC)` | newest diff lookup |
+| `trending_items` | `trending_items_snapshot_category_idx` — `(snapshot_id, category)` | `/categories`, category filters |
+| `trending_items` | `trending_items_snapshot_play_count_v2_idx` — `(snapshot_id, play_count DESC NULLS LAST, video_id)` | `/trending` default sort |
+| `trending_items` | `trending_items_snapshot_author_idx` — `(snapshot_id, author_username)` | `/overview` distinct-author count |
+| `trending_items` | `trending_items_author_username_idx` — `(author_username)` | author filters |
+| `trending_items` | `trending_items_video_id_idx` — `(video_id)` | lookup by video id |
+| `creator_posts` | `creator_posts_username_views_v2_idx` — `(username, views DESC NULLS LAST, post_id)` | `/creators/{username}/posts`, `/posts?username=` |
+| `creator_posts` | `creator_posts_views_v2_idx` — `(views DESC NULLS LAST, post_id)` | `/posts` default sort without a username filter |
+| `creator_posts` | `creator_posts_post_type_idx` — `(post_type)` | post-type filters |
+| `creators` | `creators_followers_v2_idx` — `(followers DESC NULLS LAST, username)` | `/creators` default sort |
+| `diffs` | `diffs_current_collected_at_idx` — `(current_collected_at DESC)` | newest diff lookup |
 
-The primary keys (`snapshots`, `trending_items`, `creator_posts`,
+Two rules for anything added here:
+
+1. **Sort indexes must mirror the query exactly.** Every API sort ends in
+   `NULLS LAST, <unique id>`: NULLS LAST because the API renders a NULL as `0`
+   and PostgreSQL sorts NULLs first in `DESC` by default; the tie-breaker so
+   `LIMIT/OFFSET` paging cannot repeat or skip a row. An index declared without
+   those terms cannot serve that `ORDER BY` and the planner falls back to a
+   sequential scan plus sort.
+2. **Version the name when changing a definition.** `loader.load_all()` calls
+   `apply_schema()` inside every load, so a `DROP` + `CREATE` under the same
+   name would rebuild that index (taking an `ACCESS EXCLUSIVE` lock) on every
+   daily run. The pattern is `DROP INDEX IF EXISTS <old>` once plus
+   `CREATE INDEX IF NOT EXISTS <new>_v2_idx`, which is a no-op after the first
+   migration.
+
+Primary keys (`snapshots`, `trending_items`, `creator_posts`,
 `verification_runs.generated_at`) are indexed implicitly.
 
 ## Nullable reposts

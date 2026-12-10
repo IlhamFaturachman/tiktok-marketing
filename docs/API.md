@@ -17,7 +17,11 @@ tiktok-api        # honors HOST / PORT / RELOAD env vars
 make api
 ```
 
-Interactive OpenAPI docs: `http://127.0.0.1:8000/docs` (schema at `/openapi.json`).
+Interactive OpenAPI docs: `http://127.0.0.1:8000/docs` (schema at
+`/openapi.json`, ReDoc at `/redoc`). These three routes are **disabled when
+`API_KEY` is set** — FastAPI adds them without a dependency, so leaving them on
+would expose the schema while every data route returns 401. With auth off (local
+development) they are served normally.
 
 ## Auth
 

@@ -46,8 +46,12 @@ CREATE INDEX IF NOT EXISTS trending_items_snapshot_category_idx
 -- Sort indexes must spell out NULLS LAST and the tie-breaker, or the API's
 -- ORDER BY ... NULLS LAST, <id> cannot use them for an index scan. Recreate
 -- them so an older definition is upgraded in place.
+-- Versioned names: the old definition is dropped once and the new index is
+-- created once. loader.load_all() calls apply_schema on every daily load, so
+-- DROP+CREATE under the same name would rebuild the index (ACCESS EXCLUSIVE)
+-- on every run; IF NOT EXISTS keeps it a no-op after the first migration.
 DROP INDEX IF EXISTS trending_items_snapshot_play_count_idx;
-CREATE INDEX trending_items_snapshot_play_count_idx
+CREATE INDEX IF NOT EXISTS trending_items_snapshot_play_count_v2_idx
     ON trending_items (snapshot_id, play_count DESC NULLS LAST, video_id);
 CREATE INDEX IF NOT EXISTS trending_items_author_username_idx
     ON trending_items (author_username);
@@ -83,7 +87,7 @@ CREATE TABLE IF NOT EXISTS creators (
 );
 
 DROP INDEX IF EXISTS creators_followers_idx;
-CREATE INDEX creators_followers_idx
+CREATE INDEX IF NOT EXISTS creators_followers_v2_idx
     ON creators (followers DESC NULLS LAST, username);
 
 CREATE TABLE IF NOT EXISTS creator_posts (
@@ -115,10 +119,10 @@ CREATE TABLE IF NOT EXISTS creator_posts (
 );
 
 DROP INDEX IF EXISTS creator_posts_username_views_idx;
-CREATE INDEX creator_posts_username_views_idx
+CREATE INDEX IF NOT EXISTS creator_posts_username_views_v2_idx
     ON creator_posts (username, views DESC NULLS LAST, post_id);
 DROP INDEX IF EXISTS creator_posts_views_idx;
-CREATE INDEX creator_posts_views_idx
+CREATE INDEX IF NOT EXISTS creator_posts_views_v2_idx
     ON creator_posts (views DESC NULLS LAST, post_id);
 CREATE INDEX IF NOT EXISTS creator_posts_post_type_idx
     ON creator_posts (post_type);
