@@ -7,12 +7,14 @@ Usage:
 
 from __future__ import annotations
 
+import hmac
 import os
 from collections.abc import Iterable
 from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg import OperationalError
@@ -62,6 +64,7 @@ COVERAGE = {
         "likes": True,
         "comments": True,
         "saves": True,
+        "shares": True,
         "reposts": False,
     },
     "features": {
@@ -213,11 +216,6 @@ def _row(pool: ConnectionPool, sql: str, params: Iterable[Any] = ()) -> dict | N
     return rows[0] if rows else None
 
 
-def _one_param(sql: str, value: Any) -> tuple[str, tuple]:
-    """Append one equality filter; value becomes a positional parameter."""
-    return sql + " AND " + value[0], value[1:]
-
-
 def _trending_row(item: dict) -> dict:
     return {
         "video_id": item["video_id"],
@@ -313,7 +311,8 @@ def _require_api_key(api_key: str | None):
         if not api_key:
             return
         auth = request.headers.get("authorization", "")
-        if not auth.startswith("Bearer ") or auth[len("Bearer ") :] != api_key:
+        supplied = auth[len("Bearer ") :] if auth.startswith("Bearer ") else ""
+        if not supplied or not hmac.compare_digest(supplied, api_key):
             raise HTTPException(
                 status_code=401,
                 detail="Unauthorized: missing or invalid bearer token",
@@ -399,7 +398,8 @@ def create_app(dsn: str | None = None, api_key: str | None = None) -> FastAPI:
             "creators": _metric(creator_count["n"]) if creator_count else 0,
         }
         if creator_count is None:
-            return JSONResponse(status_code=503, content=body)
+            # jsonable_encoder converts the datetime so JSONResponse can render it.
+            return JSONResponse(status_code=503, content=jsonable_encoder(body))
         return body
 
 
@@ -410,7 +410,7 @@ def create_app(dsn: str | None = None, api_key: str | None = None) -> FastAPI:
         snap = _row(
             pool,
             """
-            SELECT snapshot_id, collected_at, summary
+            SELECT snapshot_id, collected_at, item_count, summary
             FROM snapshots
             ORDER BY collected_at DESC, loaded_at DESC
             LIMIT 1
@@ -474,7 +474,7 @@ def create_app(dsn: str | None = None, api_key: str | None = None) -> FastAPI:
         return {
             "snapshot": snap["snapshot_id"],
             "collected_at": snap["collected_at"],
-            "total_items": summary.get("total_items", snap.get("item_count", 0)) or 0,
+            "total_items": summary.get("total_items") or snap.get("item_count") or 0,
             "category_count": category_count,
             "creator_count": creator_count,
             "post_types": post_types,
@@ -782,8 +782,18 @@ def create_app(dsn: str | None = None, api_key: str | None = None) -> FastAPI:
         details = summary.get("by_category_detail")
         if not isinstance(details, dict):
             details = {}
+        def _median(detail: Any) -> float:
+            """Sort key: median views for one category detail entry."""
+            if not isinstance(detail, dict):
+                return 0.0
+            try:
+                return float(detail.get("median_views") or 0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        ranked = sorted(details.items(), key=lambda kv: _median(kv[1]), reverse=True)
         opportunities: list[dict] = []
-        for category, detail in list(details.items())[:_clamp_limit(limit, 5)]:
+        for category, detail in ranked[:_clamp_limit(limit, 5)]:
             if not isinstance(detail, dict):
                 continue
             post_types: dict[str, int] = {}

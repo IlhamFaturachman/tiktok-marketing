@@ -108,6 +108,8 @@ CREATE TABLE IF NOT EXISTS creator_posts (
 
 CREATE INDEX IF NOT EXISTS creator_posts_username_views_idx
     ON creator_posts (username, views DESC);
+CREATE INDEX IF NOT EXISTS creator_posts_views_idx
+    ON creator_posts (views DESC);
 CREATE INDEX IF NOT EXISTS creator_posts_post_type_idx
     ON creator_posts (post_type);
 

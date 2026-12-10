@@ -88,7 +88,10 @@ def metric_status(api_value, checked_value, threshold):
         return "unknown"
     if abs(checked_value - api_value) <= ABSOLUTE_TOLERANCE:
         return "match"
-    if relative_delta_pct(api_value, checked_value) <= threshold:
+    delta = relative_delta_pct(api_value, checked_value)
+    # delta is None when api_value is 0 and checked_value is not: the relative
+    # change is unbounded, so it can never be within a percentage threshold.
+    if delta is not None and delta <= threshold:
         return "match"
     return "mismatch"
 

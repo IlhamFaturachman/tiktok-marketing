@@ -121,7 +121,8 @@ def engagement_rate_of(item):
         value = item.get(key)
         if isinstance(value, (int, float)):
             engaged += value
-    return round(engaged / views, 4)
+    # Percent over views, matching discovery/profiles and DATA_CONTRACT.md.
+    return round(engaged / views * 100, 2)
 
 
 def new_entry(item):
@@ -232,6 +233,8 @@ def build_diff(current_data, previous_data, current_id, previous_path):
             if window_hours else 0.0,
             "views": views_of(current_item),
         }
+        if delta <= 0:
+            continue
         gainers.append(entry)
     gainers.sort(key=lambda e: e["delta_views"], reverse=True)
     gainers = gainers[:TOP_N]

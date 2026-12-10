@@ -264,8 +264,15 @@ def fetch_items(session: Session, sec_uid: str, limit: int, delay: float) -> lis
     seen_cursors = {cursor_ms}
     seen_ids: set[str] = set()
     items: list[dict] = []
-    for _ in range(MAX_PAGES):
-        data = request_page(session, item_list_params(sec_uid, cursor_ms))
+    for page_index in range(MAX_PAGES):
+        try:
+            data = request_page(session, item_list_params(sec_uid, cursor_ms))
+        except RuntimeError:
+            # A failure after the first page is partial: keep what we already
+            # have instead of discarding every fetched post.
+            if page_index == 0 or not items:
+                raise
+            break
         page_items = data.get("itemList") or []
         for page_item in page_items:
             item_id = str(page_item.get("id") or page_item.get("aweme_id") or "")
@@ -488,10 +495,14 @@ def collect_creator(session: Session, username: str, limit: int, delay: float) -
     except RuntimeError:
         return CreatorRow(username=username, status="unreachable")
     if not items:
-        return CreatorRow(username=username, status="no_public_posts")
+        return CreatorRow(username=username, status="no_public_videos")
     posts = [parse_post(item, username) for item in items]
     author_stats = items[0].get("authorStats") or {}
-    return build_creator(username, posts, author_stats)
+    row = build_creator(username, posts, author_stats)
+    if not author_stats.get("followerCount"):
+        # Post metrics are present but the follower count is missing.
+        row.status = "partial"
+    return row
 
 def write_reports(creators: list[CreatorRow], out_csv: Path) -> None:
     """Write the summary CSV, the per-post CSV, and the JSON beside them."""

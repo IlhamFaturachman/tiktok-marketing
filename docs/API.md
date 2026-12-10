@@ -53,9 +53,10 @@ Response fields: `status` (`ok`), `database` (`connected`/`unavailable`),
 `creators` (total rows in the `creators` table — note this differs from
 `/overview`'s `creator_count`, which counts distinct authors in the latest
 snapshot). When Postgres is unreachable, `/health` degrades gracefully: it
-still answers 200 with `database: "unavailable"` (probes use a bounded
-2-second connection wait); every other route surfaces database errors as
-HTTP 500.
+answers **503** with `status: "degraded"` and `database: "unavailable"` (probes
+use a bounded 2-second connection wait), and it still reports the last snapshot
+it could read. Other routes surface database errors as **503** through the
+shared `_rows` helper; unexpected application errors are 500.
 
 ```bash
 curl http://127.0.0.1:8000/health

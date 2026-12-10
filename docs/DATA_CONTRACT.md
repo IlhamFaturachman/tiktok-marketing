@@ -5,9 +5,11 @@ writes and the API reads. Names are contractual; treat them as stable.
 
 ## Conventions
 
-- Every table except `verification_runs` has a `loaded_at timestamptz`
-  column, `DEFAULT now()`, set on insert (`verification_runs` identifies its
-  row by `generated_at`, which is `UNIQUE`).
+- Every table except `verification_runs` and `trending_items` has a
+  `loaded_at timestamptz` column, `DEFAULT now()`, set on insert
+  (`verification_runs` identifies its row by `generated_at`, which is
+  `UNIQUE`; `trending_items` rows are immutable per `snapshot_id`, and the
+  parent `snapshots.loaded_at` records when that batch was written).
 - All rate/ratio columns are `numeric` rounded to 2 decimals; percentages are
   stored as percent (e.g. `4.25` = 4.25%).
 - `snapshot_id` is the collector's UTC snapshot stamp, e.g.

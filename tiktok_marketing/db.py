@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from psycopg import Connection
@@ -9,7 +10,27 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 DEFAULT_DSN = "postgresql://postgres@127.0.0.1:5432/tiktok_marketing"
-SCHEMA_PATH = Path(__file__).resolve().parent.parent / "db" / "schema.sql"
+
+
+def schema_path() -> Path:
+    """Locate schema.sql: env override, packaged copy, then the repo db/ dir.
+
+    A wheel install ships no db/ directory, so the repo-relative path alone
+    breaks once the package is installed outside a checkout.
+    """
+    package_dir = Path(__file__).resolve().parent
+    candidates = []
+    override = os.environ.get("TIKTOK_SCHEMA_PATH")
+    if override:
+        candidates.append(Path(override))
+    candidates.append(package_dir / "schema.sql")
+    candidates.append(package_dir.parent / "db" / "schema.sql")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError(
+        "schema.sql not found; set TIKTOK_SCHEMA_PATH or run from the repo checkout"
+    )
 
 
 def get_database_url(dsn: str | None = None) -> str:
@@ -36,5 +57,5 @@ def create_pool(dsn: str | None = None, **kwargs) -> ConnectionPool:
 
 
 def apply_schema(conn: Connection) -> None:
-    """Execute db/schema.sql against an open connection."""
-    conn.execute(SCHEMA_PATH.read_text(encoding="utf-8"))
+    """Execute schema.sql against an open connection."""
+    conn.execute(schema_path().read_text(encoding="utf-8"))

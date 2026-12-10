@@ -442,7 +442,11 @@ def main() -> None:
     selected = selected_categories(args.categories)
     all_items: list[TrendingItem] = []
 
-    for name, category_id in selected:
+    for index, (name, category_id) in enumerate(selected):
+        if index:
+            # Keep the documented inter-request floor across category
+            # boundaries too, not only between pages of one category.
+            time.sleep(args.delay)
         print(f"collecting {name} ({category_id})", flush=True)
         try:
             items = collect_category(name, category_id, args.pages, args.delay)
